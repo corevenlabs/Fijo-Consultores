@@ -1,13 +1,107 @@
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+:root {
+  --inactive-ink: #a53642;
+  --inactive-soft: #fcecee;
+  --inactive-surface: #fffafb;
+  --inactive-border: #f0d8dd;
+  --canvas: #f7f9fb;
+  --surface: #fff;
+  --ink: #1c2938;
+  --muted: #667384;
+  --border: #e8edf1;
+  --primary: #246b55;
+  --primary-hover: #19533f;
+  --green-soft: #e9f5ee;
+  --navy: #172c31;
+  --shadow: 0 3px 16px #182c3b04;
+  --radius: 15px;
 }
 
-code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select {
+  font: inherit;
+}
+
+button, a, input[type=checkbox], select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button, a, select, input[type=checkbox] {
+  cursor: pointer;
+}
+
+button {
+  color: inherit;
+}
+
+button, a, input, select {
+  outline-offset: 4px;
+}
+
+:focus-visible {
+  outline: 3px solid #407bcd;
+}
+
+button:disabled, select:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  border: 0;
+}
+
+input, select {
+  min-width: 0;
+}
+
+input[type=checkbox] {
+  accent-color: var(--primary);
+  width: 15px;
+  height: 15px;
+}
+
+h1, h2, h3, p {
+  margin: 0;
+}
+
+svg {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+button {
+  transition: background 180ms, color 180ms, box-shadow 180ms, transform 180ms;
+}
+
+::selection {
+  background: #c5e9d8;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0,0,0,0);
+  white-space: nowrap;
+  border: 0;
 }

@@ -1,0 +1,56 @@
+.fijo-loader.signin-transition {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: grid;
+  place-items: center;
+  overflow: clip;
+  background: radial-gradient(ellipse at 50% 40%, #edf5eaf7, #f9fbf7fa 65%);
+  backdrop-filter: blur(16px);
+}
+.fijo-loader .fijo-loader-svg {
+  display: block;
+  width: clamp(280px, 58vw, 620px);
+  max-width: 84vw;
+  max-height: 65dvh;
+  height: auto;
+  overflow: visible;
+}
+.fijo-loader .fijo-loader-wordmark {
+  font-family: inherit;
+  font-size: 64px;
+  font-weight: 800;
+  letter-spacing: -3px;
+}
+.fijo-loader .fijo-loader-subtitle {
+  font-family: inherit;
+  font-size: 7.5px;
+  font-weight: 700;
+}
+.fijo-loader .fijo-loader-outlines {
+  fill: none;
+  stroke: #246b55;
+  stroke-width: .48;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.fijo-loader .fijo-loader-outlines .fijo-loader-symbol {
+  stroke-width: .7;
+}
+.fijo-loader .fijo-loader-outlines .fijo-loader-subtitle {
+  stroke-width: .18;
+}
+.fijo-loader .fijo-loader-fills {
+  fill: #1c2938;
+  opacity: 0;
+}
+.fijo-loader .fijo-loader-fills .fijo-loader-symbol,
+.fijo-loader .fijo-loader-fills .fijo-loader-dot {
+  fill: #246b55;
+}
+.fijo-loader .fijo-loader-fills .fijo-loader-subtitle {
+  fill: #566471;
+}
+@media (max-width: 500px) {
+  .fijo-loader .fijo-loader-svg { width: 84vw; }
+}

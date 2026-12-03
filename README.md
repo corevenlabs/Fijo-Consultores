@@ -1,70 +1,66 @@
-# Getting Started with Create React App
+# Fijo Consultores · Dashboard RCV
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+Interfaz React para administrar clientes y simular cargas del RCV a Laudus.
 
-## Available Scripts
+## Iniciar
 
-In the project directory, you can run:
+```sh
+nvm use
+npm ci
+npm start
+```
 
-### `npm start`
+Abrir http://localhost:3000.
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+```sh
+npm run build
+npm run test:ci
+```
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+## Preparado para integrar
 
-### `npm test`
+- Cliente HTTP compartido con cookies de sesión, soporte de CSRF, timeout, cancelación y errores estructurados.
+- Métodos para autenticación, clientes, previsualización/carga, seguimiento de trabajos, programación e historial.
+- `.env.example` con la URL pública del backend; `.gitignore` excluye configuraciones y credenciales locales.
+- GitHub Actions ejecuta pruebas y compilación en cada push a `main` y en pull requests.
+- [Guía de integración y contratos propuestos](docs/INTEGRATION.md).
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+Los métodos HTTP aún no sustituyen los servicios de demostración. El backend y las conexiones reales deben implementarse siguiendo la guía.
 
-### `npm run build`
+## Acceso de demostración
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+La primera pantalla es el inicio de sesión. Basta pulsar **Iniciar sesión**, sin completar usuario ni contraseña: el logo de Fijo se dibuja, se rellena y se desvanece antes de abrir el dashboard. El ciclo dura 2,5 segundos, no muestra botones y se suspende con la pestaña oculta. Con movimiento reducido muestra el logo completo sin animación y abre el dashboard después de una breve pausa. El acceso se conserva durante la sesión de la pestaña mediante un indicador en `sessionStorage`; **Cerrar sesión** lo elimina. No se almacenan ni validan las credenciales del formulario. Esto no es autenticación real ni protege información sensible.
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+La pantalla usa un fondo claro continuo en blanco y gris suave, con tres fotografías de equipos de consultoría integradas como hero con los títulos superpuestos, con transiciones suaves que alternan cada 6,5 segundos sin puntos de carrusel. No muestra botones de reproducción; la rotación se detiene al interactuar con el panel, ocultar la pestaña o activar la preferencia de movimiento reducido. El inicio ocupa el alto disponible de la pantalla: en móviles, el hero se presenta como una franja compacta debajo del formulario.
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+## Organización
 
-### `npm run eject`
+- `src/views/`: resumen, clientes, programación e historial.
+- `src/components/`: navegación, indicadores, tabla, seguimiento y ventanas de confirmación/detalle.
+- `src/context/AuthContext.js`: acceso de demostración y cierre de sesión.
+- `src/components/auth/`: marca, ilustraciones, rotación y transición de entrada.
+- `src/hooks/useReducedMotion.js`: seguimiento de la preferencia de movimiento reducido.
+- `src/context/DashboardContext.js`: carga inicial, período activo, indicadores derivados y acciones. Las vistas consumen `useDashboard()`; no importan datos ni servicios.
+- `src/config/integrations.js`: URL y configuración pública del API.
+- `src/services/apiClient.js`: transporte HTTP y errores.
+- `src/services/integrationService.js`: métodos para el contrato propuesto del backend.
+- `src/services/dashboardService.js`: adaptador de datos de demostración y persistencia local. Es el punto de sustitución para conectar el backend.
+- `src/utils/format.js`: formatos chilenos y estados de carga.
+- `src/index.css`: tokens visuales y estilos base.
+- `src/App.css`: componentes, animaciones y adaptación a pantallas pequeñas.
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+## Funciones
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+Carga individual o múltiple con confirmación, progreso, búsqueda, filtros, paginación, períodos independientes, alta de clientes con validación de RUT, desactivación conservando historial, programación editable y exportación CSV. Navegación por hash compatible con atrás/adelante del navegador. Ventanas nativas con foco contenido y cierre con Escape. Las animaciones respetan la preferencia de movimiento reducido.
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+## Datos y conexión futura
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+Es una **demostración frontend**: no se conecta con SII, Laudus ni Google Cloud. Los datos ficticios y cambios se guardan en `localStorage`, bajo `fijo-demo-v1`. No ingresar credenciales ni datos tributarios reales. Para restaurar los ejemplos, eliminar esa entrada desde las herramientas del navegador.
 
-## Learn More
+El consumo de API se simula con dos llamadas por documento pendiente; no es una estimación validada con Laudus. Los documentos existentes se representan por un contador, sin conciliación documental real. Las diferencias y bloqueos de ejemplo detienen la carga; la reversión no está implementada.
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+Las programaciones se guardan localmente y se pueden pausar, pero no ejecutan tareas automáticas. Para producción se necesita un backend con autenticación/autorización, almacenamiento seguro, gestión de credenciales en Google Cloud, integración con la descarga existente, conciliación e idempotencia por documento, medición real de llamadas, manejo de errores y un ejecutor de tareas con zona horaria America/Santiago.
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+## Validación
 
-### Code Splitting
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+Las pruebas cubren apertura de alertas, carga de clientes aptos, prevención de recargas, períodos bloqueados, aislamiento entre meses, conservación del historial y rechazo de RUT duplicados.
