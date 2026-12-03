@@ -28,6 +28,7 @@ export function AuthProvider({ children }) {
     try {
       sessionStorage.setItem(DEMO_SESSION_KEY, 'active');
     } catch { /* Access still works when browser storage is unavailable. */ }
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#overview`);
     setAuthenticated(true);
     setSigningIn(false);
   };
@@ -36,6 +37,7 @@ export function AuthProvider({ children }) {
     try {
       sessionStorage.removeItem(DEMO_SESSION_KEY);
     } catch { /* Clear the in-memory session regardless of storage availability. */ }
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
     setAuthenticated(false);
     setSigningIn(false);
   };

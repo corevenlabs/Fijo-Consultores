@@ -106,3 +106,22 @@ test('closes the profile with Escape or an outside click and restores keyboard f
   fireEvent.pointerDown(screen.getByRole('heading', { name: /Todo bajo control/ }));
   expect(screen.queryByRole('region', { name: 'Perfil del usuario' })).not.toBeInTheDocument();
 });
+
+test.each(['clients', 'inactive-clients', 'schedule', 'history'])('opens Resumen after signing out from %s and signing in again', async previousView => {
+  sessionStorage.setItem(DEMO_SESSION_KEY, 'active');
+  window.location.hash = previousView;
+  render(<App />);
+  await act(async () => { jest.advanceTimersByTime(350); });
+  expect(window.location.hash).toBe(`#${previousView}`);
+  fireEvent.click(screen.getByRole('button', { name: 'Abrir perfil de Soledad C.' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+  expect(window.location.hash).toBe('');
+  expect(screen.getByRole('heading', { name: /Qué bueno/ })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+  await act(async () => { jest.advanceTimersByTime(2520); });
+  await act(async () => { jest.advanceTimersByTime(350); });
+  expect(window.location.hash).toBe('#overview');
+  expect(screen.getByRole('heading', { name: /Todo bajo control/ })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Resumen' })).toHaveAttribute('aria-current', 'page');
+});
