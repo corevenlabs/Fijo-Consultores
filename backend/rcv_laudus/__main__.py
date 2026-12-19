@@ -106,6 +106,7 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="rcv_laudus")
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("descargar"); d.add_argument("--rut", required=True); d.add_argument("--periodo", required=True)
+    g = sub.add_parser("diagnosticar"); g.add_argument("--rut", required=True); g.add_argument("--periodo", required=True)
     l = sub.add_parser("leer"); l.add_argument("--compras"); l.add_argument("--ventas"); l.add_argument("--periodo", required=True)
     t = sub.add_parser("tipos"); t.add_argument("--cliente", required=True)
     c = sub.add_parser("correr")
@@ -116,6 +117,32 @@ def main() -> None:
     k = sub.add_parser("corridas"); k.add_argument("--cliente")
     args = p.parse_args()
     almacen = AlmacenLocal(RAIZ / "estado")
+
+    if args.cmd == "diagnosticar":
+        from .sii_client import SesionSII
+        s = SesionSII(args.rut, reintentos=1)
+        try:
+            s.iniciar(_clave_sii(args.rut))
+        except ErrorSII as e:
+            sys.exit(f"Inicio de sesión: {e}")
+        print("1. Inicio de sesión: OK")
+        print("   cookies:", ", ".join(s.cookies_resumen()))
+        for op in ("COMPRA", "VENTA"):
+            try:
+                r = s.resumen(op, args.periodo)
+                filas = r.get("data") or []
+                print(f"2. Resumen {op}: OK, {len(filas)} tipo(s) de documento")
+                for f in filas[:10]:
+                    print("     ", {k: f.get(k) for k in ("rsmnTipoDocInteger", "dcvNombreTipoDoc", "rsmnTotDoc", "rsmnMntTotal") if k in f} or f)
+            except ErrorSII as e:
+                print(f"2. Resumen {op}: FALLA {e}")
+            try:
+                csv = s.descargar_detalle(op, args.periodo)
+                print(f"3. Detalle {op}: OK, {max(0, len(csv.splitlines()) - 1)} documento(s)")
+                print("   encabezado:", csv.splitlines()[0][:200] if csv else "(vacío)")
+            except ErrorSII as e:
+                print(f"3. Detalle {op}: FALLA {e}")
+        return
 
     if args.cmd == "descargar":
         try:

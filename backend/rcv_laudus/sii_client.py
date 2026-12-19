@@ -83,6 +83,24 @@ class SesionSII:
             if "clave" in html.lower() and ("incorrect" in html.lower() or "bloque" in html.lower()):
                 raise ClaveInvalida(f"el SII rechazó la clave de {self.rut}")
             raise ClaveInvalida(f"el SII no entregó sesión para {self.rut} (clave inválida o bloqueada)")
+        self._preparar()
+
+    def _preparar(self) -> None:
+        """Abre la página del RCV como lo hace el navegador (deja las cookies de la app)."""
+        token = self._token()
+        # Si el SII dejó la cookie TOKEN solo para zeusr.sii.cl, la replicamos para www4.sii.cl.
+        if token and not any(c.name == "TOKEN" and c.domain.endswith(".sii.cl") and c.domain.startswith(".") for c in self.cookies):
+            self.cookies.set_cookie(http.cookiejar.Cookie(
+                0, "TOKEN", token, None, False, ".sii.cl", True, True, "/", True, True, None, False, None, None, {}))
+        try:
+            with self.opener.open(urllib.request.Request(URL_REFERENCIA), timeout=60) as r:
+                r.read()
+        except urllib.error.URLError:
+            pass  # no es crítico; la descarga dirá si falta algo
+
+    def cookies_resumen(self) -> list[str]:
+        """Nombres y dominios de las cookies (sin valores), para diagnóstico."""
+        return sorted({f"{c.name}@{c.domain}" for c in self.cookies})
 
     def _token(self) -> str | None:
         for c in self.cookies:
@@ -91,7 +109,7 @@ class SesionSII:
         return None
 
     # -- llamadas a la página del RCV ----------------------------------
-    def _facade(self, metodo: str, data: dict) -> dict:
+    def _facade(self, metodo: str, data: dict, reintentos: int | None = None) -> dict:
         cuerpo = json.dumps(
             {
                 "metaData": {
@@ -104,10 +122,13 @@ class SesionSII:
             }
         ).encode()
         ultimo: Exception | None = None
-        for intento in range(1, self.reintentos + 1):
+        total = reintentos or self.reintentos
+        for intento in range(1, total + 1):
             req = urllib.request.Request(URL_FACADE + metodo, data=cuerpo, method="POST")
             req.add_header("Content-Type", "application/json")
-            req.add_header("Accept", "application/json")
+            req.add_header("Accept", "application/json, text/plain, */*")
+            req.add_header("Origin", "https://www4.sii.cl")
+            req.add_header("Referer", URL_REFERENCIA)
             try:
                 with self.opener.open(req, timeout=120) as r:
                     resp = json.loads(r.read().decode("utf-8", "replace"))
@@ -116,29 +137,86 @@ class SesionSII:
                     msg = (resp.get("respEstado") or {}).get("msgeRespuesta", "")
                     raise ErrorSII(f"{metodo}: el SII respondió código {estado} {msg}")
                 return resp
-            except (urllib.error.URLError, ValueError, ErrorSII) as e:
+            except urllib.error.HTTPError as e:
+                detalle = e.read().decode("utf-8", "replace")[:300].replace("\n", " ")
+                ultimo = ErrorSII(f"HTTP {e.code}: {detalle}")
+                if e.code < 502:  # error del pedido: reintentar no sirve
+                    break
+            except (urllib.error.URLError, ValueError) as e:
                 ultimo = e
-                time.sleep(self.pausa * intento)
-        raise ErrorSII(f"{metodo} falló después de {self.reintentos} intentos: {ultimo}")
+            except ErrorSII as e:
+                ultimo = e
+                break
+            time.sleep(self.pausa * intento)
+        raise ErrorSII(f"{metodo} falló: {ultimo}")
+
+    def resumen(self, operacion: str, periodo: str) -> dict:
+        """Resumen del RCV (lo primero que muestra la página): sirve para saber si hay registro."""
+        return self._facade("getResumen", {
+            "rutEmisor": self.num, "dvEmisor": self.dv, "ptributario": periodo,
+            "estadoContab": "REGISTRO", "operacion": operacion, "busquedaInicial": True,
+        }, reintentos=1)
+
+    CODIGO_SIN_DATOS = 99  # "no hay documentos o debe ser de forma diferida"
+
+    @staticmethod
+    def _tipos_con_documentos(resumen: dict) -> dict[int, int]:
+        """{tipo de documento: cantidad} según el resumen del mes (nombres de campo tolerantes)."""
+        out: dict[int, int] = {}
+        for fila in resumen.get("data") or []:
+            tipo = next((fila[k] for k in fila if "tipodoc" in k.lower() and isinstance(fila[k], int)), None)
+            cant = next((fila[k] for k in fila if "totdoc" in k.lower() and isinstance(fila[k], (int, float))), None)
+            if tipo is not None and cant:
+                out[int(tipo)] = int(cant)
+        return out
+
+    def _exportar(self, metodo: str, operacion: str, periodo: str, cod_tipo: int) -> str:
+        resp = self._facade(metodo, {
+            "rutEmisor": self.num,
+            "dvEmisor": self.dv,
+            "ptributario": periodo,
+            "codTipoDoc": cod_tipo,
+            "operacion": "",
+            "estadoContab": "REGISTRO",
+        })
+        lineas = resp.get("data") or []
+        return lineas if isinstance(lineas, str) else "\n".join(lineas)
 
     def descargar_detalle(self, operacion: str, periodo: str) -> str:
-        """Devuelve el CSV del detalle del Registro (operacion: COMPRA o VENTA; periodo: AAAAMM)."""
+        """Devuelve el CSV del detalle del Registro (operacion: COMPRA o VENTA; periodo: AAAAMM).
+
+        Un mes sin movimientos devuelve "" (no es error). Si el SII pide descarga
+        "diferida" por volumen, se baja por tipo de documento y se junta en un solo CSV.
+        """
         metodo = "getDetalleCompraExport" if operacion == "COMPRA" else "getDetalleVentaExport"
-        resp = self._facade(
-            metodo,
-            {
-                "rutEmisor": self.num,
-                "dvEmisor": self.dv,
-                "ptributario": periodo,
-                "codTipoDoc": 0,
-                "operacion": operacion,
-                "estadoContab": "REGISTRO",
-            },
-        )
-        lineas = resp.get("data") or []
-        if isinstance(lineas, str):
-            return lineas
-        return "\n".join(lineas)
+        try:
+            return self._exportar(metodo, operacion, periodo, 0)
+        except ErrorSII as e:
+            if f"código {self.CODIGO_SIN_DATOS}" not in str(e):
+                raise
+        # Código 99: o no hay documentos, o son demasiados para una sola descarga.
+        try:
+            tipos = self._tipos_con_documentos(self.resumen(operacion, periodo))
+        except ErrorSII as e:
+            if f"código {self.CODIGO_SIN_DATOS}" in str(e):
+                return ""  # el resumen tampoco tiene datos: mes sin movimientos
+            raise
+        if not tipos:
+            return ""
+        encabezado, filas = None, []
+        for tipo in sorted(tipos):
+            try:
+                texto = self._exportar(metodo, operacion, periodo, tipo)
+            except ErrorSII as e:
+                raise ErrorSII(
+                    f"{operacion} {periodo}: el SII exige descarga diferida para el tipo {tipo} "
+                    f"({tipos[tipo]} documentos). Hay que pedirla en el SII o subir el CSV a mano. Detalle: {e}"
+                ) from e
+            lineas = [l for l in texto.splitlines() if l.strip()]
+            if lineas:
+                encabezado = encabezado or lineas[0]
+                filas.extend(lineas[1:])
+        return "\n".join([encabezado, *filas]) if encabezado else ""
 
 
 def descargar_rcv(rut: str, clave: str, periodo: str) -> dict[str, str]:
