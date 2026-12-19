@@ -9,10 +9,18 @@ Arquitectura: una sola imagen.
 - **Cloud Storage** (`<proyecto>-fijo-rcv`, privado): CSV descargados del SII y subidos a mano.
 - Región `southamerica-west1` (Santiago).
 
+## Cuenta de Google
+El acceso al proyecto de Fijo está en **ventas@corevenlabs.com**. Usa un perfil de gcloud aparte llamado `fijo`, así la cuenta personal sigue activa en el computador:
+```sh
+gcloud config configurations create fijo --no-activate
+gcloud config set account ventas@corevenlabs.com --configuration=fijo
+gcloud auth login ventas@corevenlabs.com          # una vez; no cambia el perfil activo
+```
+Para un comando suelto contra Fijo: `gcloud --configuration=fijo ...`.
+
 ## Desplegar
 ```sh
-gcloud auth login
-PROYECTO=<id-del-proyecto> ./deploy/desplegar.sh
+PROYECTO=<id-del-proyecto> ./deploy/desplegar.sh   # usa el perfil "fijo" automáticamente
 ```
 El mismo comando sirve para cada actualización.
 

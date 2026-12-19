@@ -3,6 +3,9 @@
 #   PROYECTO=<id-del-proyecto> ./deploy/desplegar.sh            primera vez y cada actualización
 # Usa la URL *.run.app que entrega Google (uso interno, sin dominio propio).
 set -euo pipefail
+# Usa el perfil de gcloud "fijo" (cuenta ventas@corevenlabs.com) solo durante este script;
+# el perfil activo del computador no cambia.
+export CLOUDSDK_ACTIVE_CONFIG_NAME="${PERFIL:-fijo}"
 : "${PROYECTO:?Define PROYECTO=<id del proyecto GCP>}"
 REGION="${REGION:-southamerica-west1}"          # Santiago
 SERVICIO=fijo-panel
