@@ -33,3 +33,10 @@ yarn-error.log*
 *.key
 service-account*.json
 credentials*.json
+
+# backend
+backend/.venv/
+backend/estado/
+backend/.env
+__pycache__/
+*.csv

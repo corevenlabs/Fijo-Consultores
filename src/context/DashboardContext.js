@@ -1,45 +1,66 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { dashboardService, emptyRecord } from '../services/dashboardService';
+import { api, newKey } from '../services/api';
+
 const DashboardContext = createContext(null);
-export function DashboardProvider({
-  children
-}) {
+const STAGES = { queued: 0, download: 0, validation: 1, upload: 2, reconciliation: 3, done: 4 };
+const POLL_MS = 2000;
+const FINAL = ['completed', 'partial', 'failed'];
+export const emptyRecord = () => ({ status: 'pending', documents: 0, loaded: 0, api: 0, difference: 0 });
+
+export const previousPeriod = (date = new Date()) => {
+  const d = new Date(date.getFullYear(), date.getMonth() - 1, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+
+export const recentPeriods = (count = 12, date = new Date()) => Array.from({ length: count }, (_, i) => {
+  const d = new Date(date.getFullYear(), date.getMonth() - i, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+});
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function DashboardProvider({ children, pollMs = POLL_MS }) {
   const [data, setData] = useState(null);
-  const dataRef = useRef(null);
-  const running = useRef(false);
   const [error, setError] = useState('');
-  const [period, setPeriod] = useState('2026-11');
+  const [period, setPeriodState] = useState(previousPeriod);
   const [job, setJob] = useState(null);
   const [notice, setNotice] = useState('');
-  useEffect(() => {
-    let active = true;
-    dashboardService.getDashboard().then(result => {
-      if (active) {
-        dataRef.current = result;
-        setData(result);
-      }
-    }).catch(() => {
-      if (active) setError('No pudimos obtener los datos. Recarga la página para volver a intentar.');
-    });
-    return () => {
-      active = false;
-    };
+  const running = useRef(false);
+  const mounted = useRef(true);
+  const periodRef = useRef(period);
+
+  const refresh = useCallback(async (target = periodRef.current) => {
+    const snapshot = await api.dashboard.get(target);
+    if (mounted.current && target === periodRef.current) setData(snapshot);
+    return snapshot;
   }, []);
+
   useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(''), 5000);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    periodRef.current = period;
+    setError('');
+    refresh(period).catch(() => {
+      if (mounted.current) setError('No pudimos obtener los datos. Recarga la página para volver a intentar.');
+    });
+  }, [period, refresh]);
+
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = setTimeout(() => setNotice(''), 6000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const update = useCallback(fn => {
-    const next = fn(dataRef.current);
-    dataRef.current = next;
-    setData(next);
-    dashboardService.save(next);
-  }, []);
-  const clients = useMemo(() => data?.clients.map(client => ({
+
+  const setPeriod = value => { if (!running.current) setPeriodState(value); };
+
+  const clients = useMemo(() => (data?.clients || []).map(client => ({
     ...client,
-    ...(data.periods[period]?.[client.id] || emptyRecord())
-  })) || [], [data, period]);
+    ...(data.periods?.[period]?.[client.id] || emptyRecord()),
+  })), [data, period]);
+
   const stats = useMemo(() => {
     const active = clients.filter(c => c.active);
     return {
@@ -47,112 +68,124 @@ export function DashboardProvider({
       completed: active.filter(c => c.status === 'completed').length,
       attention: active.filter(c => ['review', 'blocked'].includes(c.status)).length,
       documents: active.reduce((sum, c) => sum + c.loaded, 0),
-      pending: active.filter(c => c.status === 'pending').length
+      pending: active.filter(c => c.status === 'pending').length,
     };
   }, [clients]);
-  const loadClients = async ids => {
-    if (running.current) return;
-    const targetPeriod = period;
-    const candidates = clients.filter(c => ids.includes(c.id) && c.active && c.status === 'pending' && c.api + (c.documents - c.loaded) * 2 <= 2000);
-    if (!candidates.length) {
-      setNotice('No hay clientes aptos para cargar. Revisa su estado y cuota.');
-      return;
-    }
+
+  // Sigue una carga del servidor hasta que termina y refleja la etapa en el seguimiento.
+  const follow = async (start, label) => {
+    if (running.current) return null;
     running.current = true;
+    const targetPeriod = periodRef.current;
     try {
-      for (const client of candidates) {
-        setJob({
-          clientId: client.id,
-          name: client.name,
-          step: 0,
-          period: targetPeriod
-        });
-        await dashboardService.runLoad(step => setJob({
-          clientId: client.id,
-          name: client.name,
-          step,
-          period: targetPeriod
-        }));
-        update(prev => ({
-          ...prev,
-          periods: {
-            ...prev.periods,
-            [targetPeriod]: {
-              ...prev.periods[targetPeriod],
-              [client.id]: {
-                status: 'completed',
-                documents: client.documents,
-                loaded: client.documents,
-                api: client.api + (client.documents - client.loaded) * 2,
-                difference: 0
-              }
-            }
-          },
-          history: [{
-            id: `${Date.now()}-${client.id}`,
-            name: client.name,
-            period: targetPeriod,
-            documents: client.documents - client.loaded,
-            date: new Date().toISOString(),
-            message: 'Carga completada'
-          }, ...prev.history]
-        }));
+      const { id } = await start();
+      let load;
+      for (;;) {
+        load = await api.loads.get(id);
+        const current = load.clients.find(c => c.status === 'running') || load.clients.find(c => c.status === 'queued') || load.clients[0];
+        if (mounted.current) setJob({ clientId: current?.id, name: current?.name || label, step: STAGES[load.stage] ?? 0, period: targetPeriod });
+        if (FINAL.includes(load.status)) break;
+        await wait(pollMs);
       }
-      setNotice(`${candidates.length === 1 ? 'Carga completada' : `${candidates.length} cargas completadas`}. Puedes revisar el resultado en el historial.`);
-    } catch {
-      setNotice('La carga no pudo completarse. Vuelve a intentarlo.');
+      await refresh(targetPeriod);
+      return load;
     } finally {
       running.current = false;
-      setJob(null);
+      if (mounted.current) setJob(null);
     }
   };
-  const addClient = ({
-    name,
-    rut
-  }) => {
-    const normalizedRut = rut.replace(/[^0-9kK]/g, '').toUpperCase();
-    if (dataRef.current.clients.some(c => c.rut.replace(/[^0-9kK]/g, '').toUpperCase() === normalizedRut)) throw new Error('Ya existe un cliente con ese RUT.');
-    update(prev => ({
-      ...prev,
-      clients: [...prev.clients, {
-        id: String(Date.now()),
-        name: name.trim(),
-        rut: rut.trim(),
-        initials: name.trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase(),
-        color: 'purple',
-        active: true
-      }]
-    }));
-    setNotice('Cliente agregado a la demostración.');
+
+  const describe = load => {
+    if (!load) return '';
+    if (load.status === 'failed') return `No se pudo ejecutar: ${(load.issues || []).join(' ') || 'revisa la configuración.'}`;
+    const ok = load.clients.filter(c => c.status === 'completed').length;
+    const attention = load.clients.length - ok;
+    return attention ? `${ok} cliente(s) sin problemas y ${attention} por revisar. Revisa el detalle de cada uno.` : `${ok === 1 ? 'Carga completada' : `${ok} cargas completadas`}. Puedes revisar el resultado en el historial.`;
   };
-  const toggleClient = id => {
+
+  const run = async (start, label, success) => {
+    try {
+      const load = await follow(start, label);
+      if (load) setNotice(success ? success(load) : describe(load));
+    } catch (err) {
+      setNotice(err.message || 'La operación no pudo completarse. Vuelve a intentarlo.');
+    }
+  };
+
+  const loadClients = ids => {
+    const candidates = clients.filter(c => ids.includes(c.id) && c.active && c.siiConfigured);
+    if (!candidates.length) {
+      setNotice('No hay clientes aptos. Revisa que estén activos y tengan su clave del SII.');
+      return Promise.resolve();
+    }
+    return run(() => api.loads.create({ clientIds: candidates.map(c => c.id), period: periodRef.current }, newKey()), candidates[0].name);
+  };
+
+  const revertClient = id => {
+    const client = clients.find(c => c.id === id);
+    return run(() => api.loads.revert({ clientId: id, period: periodRef.current }, newKey()), client?.name, load => {
+      const c = load.clients[0] || {};
+      const not = (c.notReverted || []).length;
+      return `Reversa terminada: ${c.reverted || 0} documento(s) eliminados${not ? `, ${not} no se pudieron (con pagos o mes bloqueado)` : ''}.`;
+    });
+  };
+
+  const uploadRcv = (id, files) => {
+    const client = clients.find(c => c.id === id);
+    return run(() => api.clients.uploadRcv(id, { period: periodRef.current, ...files }), client?.name);
+  };
+
+  const addClient = async form => {
+    const created = await api.clients.create(form);
+    await refresh();
+    setNotice(`Cliente ${created.name} agregado.`);
+    return created;
+  };
+
+  const updateClient = async (id, changes) => {
+    const updated = await api.clients.update(id, changes);
+    await refresh();
+    return updated;
+  };
+
+  const toggleClient = async id => {
     if (running.current) return;
-    update(prev => ({
-      ...prev,
-      clients: prev.clients.map(c => c.id === id ? {
-        ...c,
-        active: !c.active
-      } : c)
-    }));
+    const client = clients.find(c => c.id === id);
+    if (!client) return;
+    try {
+      await api.clients.setActive(id, !client.active);
+      await refresh();
+      if (client.active) setNotice('Cliente desactivado. Su clave del SII se eliminó y su historial se conserva.');
+    } catch (err) {
+      setNotice(err.message);
+    }
   };
-  const addSchedule = schedule => {
-    update(prev => ({
-      ...prev,
-      schedules: [...prev.schedules, {
-        ...schedule,
-        id: String(Date.now()),
-        enabled: true
-      }]
-    }));
-    setNotice('Programación guardada en esta demostración.');
+
+  const addSchedule = async schedule => {
+    await api.schedules.create({ ...schedule, timeZone: 'America/Santiago' });
+    await refresh();
+    setNotice('Programación guardada.');
   };
-  const toggleSchedule = id => update(prev => ({
-    ...prev,
-    schedules: prev.schedules.map(s => s.id === id ? {
-      ...s,
-      enabled: !s.enabled
-    } : s)
-  }));
+
+  const toggleSchedule = async id => {
+    const s = (data?.schedules || []).find(item => item.id === id);
+    if (!s) return;
+    await api.schedules.setEnabled(id, !s.enabled);
+    await refresh();
+  };
+
+  const saveSettings = async changes => {
+    await api.settings.update(changes);
+    await refresh();
+    setNotice('Ajustes guardados.');
+  };
+
+  const saveLaudus = async credentials => {
+    await api.settings.setLaudus(credentials);
+    await refresh();
+    setNotice('Cuenta de Laudus guardada de forma segura.');
+  };
+
   return <DashboardContext.Provider value={{
     clients,
     stats,
@@ -164,13 +197,20 @@ export function DashboardProvider({
     notice,
     history: data?.history || [],
     schedules: data?.schedules || [],
+    settings: data?.settings || {},
     loadClients,
+    revertClient,
+    uploadRcv,
     addClient,
+    updateClient,
     toggleClient,
     addSchedule,
-    toggleSchedule
+    toggleSchedule,
+    saveSettings,
+    saveLaudus,
   }}>{children}</DashboardContext.Provider>;
 }
+
 export function useDashboard() {
   const context = useContext(DashboardContext);
   if (!context) throw new Error('useDashboard requires DashboardProvider');

@@ -1,0 +1,302 @@
+"""Lógica de la corrida por cliente y período: SII → CSV → Laudus.
+
+Pasos:
+ 1. Obtener el detalle del RCV (descarga del SII o archivo subido como respaldo).
+ 2. Leer y validar el CSV.
+ 3. Entrar a la empresa en Laudus y revisar la cuota.
+ 4. Ver lo ya cargado (registro propio + Laudus) para no duplicar.
+ 5. Crear los proveedores y clientes que falten.
+ 6. Crear los documentos nuevos y guardar su id de Laudus (para la reversa).
+ 7. Cuadrar contra el CSV y la conciliación SII de Laudus.
+ 8. Registrar la corrida y sus alertas.
+
+Con simular=True hace todo menos escribir en Laudus.
+"""
+from __future__ import annotations
+
+import calendar
+from datetime import datetime
+
+from . import mapper
+from .almacen import AlmacenLocal
+from .laudus_client import ErrorLaudus, SesionLaudus, campo
+from .modelos import COMPRA, VENTA, Alerta, Cliente, Documento, ResultadoDoc
+from .rcv_parser import ErrorArchivo, leer_rcv, totales
+from .sii_client import ClaveInvalida, ErrorSII, descargar_rcv
+
+CUOTA_MENSUAL = 2000
+LLAMADAS_FIJAS = 12  # login, listados, conciliación (estimación conservadora)
+
+
+def _rango_periodo(periodo: str) -> tuple[str, str]:
+    a, m = int(periodo[:4]), int(periodo[4:])
+    return f"{a}-{m:02d}-01T00:00:00", f"{a}-{m:02d}-{calendar.monthrange(a, m)[1]}T23:59:59"
+
+
+class Corrida:
+    def __init__(self, cliente: Cliente, periodo: str, almacen: AlmacenLocal,
+                 laudus_usuario: str, laudus_clave: str, tipos: dict[str, int],
+                 simular: bool = False, al_avanzar=None):
+        self.cliente, self.periodo, self.almacen = cliente, periodo, almacen
+        self.al_avanzar = al_avanzar or (lambda etapa, datos=None: None)
+        self.tipos = tipos
+        self.inverso = {v: k for k, v in tipos.items()}  # docTypeId -> "COMPRA:33"
+        self.simular = simular
+        self.id = f"{datetime.now():%Y%m%d-%H%M%S}_{cliente.rut_sii}_{periodo}"
+        self.laudus = SesionLaudus(laudus_usuario, laudus_clave, cliente.laudus_vatid,
+                                   contar=almacen.sumar_llamadas)
+        self.alertas: list[Alerta] = []
+        self.resultados: list[ResultadoDoc] = []
+        self.creados_en_esta_corrida: list[tuple[str, str, int]] = []  # (llave, operacion, id)
+        self.resumen: dict = {}
+
+    # ------------------------------------------------------------------
+    def alerta(self, tipo: str, mensaje: str) -> None:
+        self.alertas.append(Alerta(tipo, self.cliente.rut_sii, self.periodo, mensaje))
+
+    def ejecutar(self, clave_sii: str | None = None, archivos: dict[str, str] | None = None) -> dict:
+        inicio = datetime.now()
+        estado = "error"
+        try:
+            self.al_avanzar("download")
+            csvs = self._obtener(clave_sii, archivos)
+            self.al_avanzar("validation")
+            docs = self._leer(csvs)
+            if docs is not None:
+                estado = self._cargar(docs)
+        except Exception as e:  # cualquier falla imprevista queda registrada y alertada
+            self.alerta("falla_laudus" if isinstance(e, ErrorLaudus) else "no_ejecutada", f"{type(e).__name__}: {e}")
+        corrida = {
+            "id": self.id,
+            "cliente": self.cliente.rut_sii,
+            "nombre": self.cliente.nombre,
+            "empresa_laudus": self.cliente.laudus_vatid,
+            "periodo": self.periodo,
+            "simulacion": self.simular,
+            "inicio": inicio.isoformat(timespec="seconds"),
+            "fin": datetime.now().isoformat(timespec="seconds"),
+            "estado": estado,
+            "llamadas_laudus": self.laudus.llamadas,
+            "llamadas_mes": self.almacen.llamadas_mes(self.cliente.laudus_vatid),
+            "resumen": self.resumen,
+            "alertas": [a.__dict__ for a in self.alertas],
+            "documentos": [r.__dict__ for r in self.resultados],
+        }
+        self.almacen.guardar_corrida(corrida)
+        return corrida
+
+    # -- 1 y 2 -------------------------------------------------------------
+    def _obtener(self, clave_sii: str | None, archivos: dict[str, str] | None) -> dict[str, str] | None:
+        if archivos:
+            csvs = archivos
+        else:
+            try:
+                csvs = descargar_rcv(self.cliente.rut_sii, clave_sii or "", self.periodo)
+            except ClaveInvalida as e:
+                self.alerta("falla_sii", str(e))
+                return None
+            except ErrorSII as e:
+                self.alerta("falla_sii", str(e))
+                return None
+        for op, texto in csvs.items():
+            self.almacen.guardar_csv(self.cliente.rut_sii, self.periodo, op, texto)
+        return csvs
+
+    def _leer(self, csvs: dict[str, str] | None) -> list[Documento] | None:
+        if csvs is None:
+            return None
+        docs: list[Documento] = []
+        for op, texto in csvs.items():
+            try:
+                leidos, errores = leer_rcv(texto, self.periodo, op)
+            except ErrorArchivo as e:
+                self.alerta("archivo", f"{op}: {e}")
+                return None
+            for err in errores:
+                self.resultados.append(ResultadoDoc(f"{op}|fila", "rechazado", err))
+            if errores:
+                self.alerta("rechazados", f"{op}: {len(errores)} filas no se pudieron leer")
+            docs.extend(leidos)
+        self.resumen["rcv"] = {op: totales([d for d in docs if d.operacion == op]) for op in (COMPRA, VENTA)}
+        self.resumen["documentos_rcv"] = len(docs)
+        return docs
+
+    # -- 3 a 7 ---------------------------------------------------------------
+    def _cargar(self, docs: list[Documento]) -> str:
+        if not docs:
+            self.resumen["nota"] = "sin movimientos en el período"
+            return "ok"
+        try:
+            self.laudus.login()
+        except ErrorLaudus as e:
+            self.alerta("falla_laudus", f"no se pudo ingresar a la empresa {self.cliente.laudus_vatid}: {e}")
+            return "error"
+
+        existentes = self._existentes(docs)
+        nuevos = [d for d in docs if d.llave not in existentes]
+        for d in docs:
+            if d.llave in existentes:
+                self.resultados.append(ResultadoDoc(d.llave, "duplicado", "ya estaba en Laudus"))
+
+        proveedores, clientes = self._contrapartes()
+        faltan_prov = {d.rut_contraparte: d.razon_social for d in nuevos
+                       if d.operacion == COMPRA and d.rut_contraparte not in proveedores}
+        faltan_cli = {d.rut_contraparte: d.razon_social for d in nuevos
+                      if d.operacion == VENTA and d.rut_contraparte not in clientes}
+
+        # cuota: no cargar a medias
+        necesarias = LLAMADAS_FIJAS + len(nuevos) + len(faltan_prov) + (1 if faltan_cli else 0)
+        disponibles = CUOTA_MENSUAL - self.almacen.llamadas_mes(self.cliente.laudus_vatid)
+        self.resumen["cuota"] = {"necesarias": necesarias, "disponibles": disponibles}
+        if not self.simular and necesarias > disponibles:
+            self.alerta("cuota", f"se necesitan ~{necesarias} llamadas y quedan {disponibles}: no se cargó")
+            return "cuota"
+
+        if self.simular:
+            self.resumen["proveedores_nuevos"] = faltan_prov
+            self.resumen["clientes_nuevos"] = faltan_cli
+            for d in nuevos:
+                try:
+                    mapper.a_dto(d, self.tipos, 0)
+                    self.resultados.append(ResultadoDoc(d.llave, "simulado", "se cargaría"))
+                except mapper.SinMapeo as e:
+                    self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
+            return "simulado"
+
+        proveedores.update(self._crear_proveedores(faltan_prov))
+        clientes.update(self._crear_clientes(faltan_cli, clientes))
+        self.resumen["proveedores_nuevos"] = faltan_prov  # el panel los muestra "sin cuenta"
+
+        estado = "ok"
+        self.al_avanzar("upload", {"pending": len(nuevos), "loaded": 0})
+        for n, d in enumerate(nuevos, 1):
+            contraparte = proveedores.get(d.rut_contraparte) if d.operacion == COMPRA else clientes.get(d.rut_contraparte)
+            if not contraparte:
+                self.resultados.append(ResultadoDoc(d.llave, "rechazado", "no se pudo crear la contraparte"))
+                continue
+            try:
+                dto = mapper.a_dto(d, self.tipos, contraparte)
+                resp = self.laudus.crear_compra(dto) if d.operacion == COMPRA else self.laudus.crear_venta(dto)
+                id_ = campo(resp, "purchaseInvoiceId" if d.operacion == COMPRA else "salesInvoiceId")
+                self.almacen.registrar_cargado(self.cliente.rut_sii, d.llave, {
+                    "laudus_id": id_, "operacion": d.operacion, "periodo": self.periodo,
+                    "corrida": self.id, "fecha": datetime.now().isoformat(timespec="seconds"),
+                    "empresa_laudus": self.cliente.laudus_vatid,
+                })
+                self.creados_en_esta_corrida.append((d.llave, d.operacion, id_))
+                self.resultados.append(ResultadoDoc(d.llave, "cargado", "", id_))
+                if n % 10 == 0:
+                    self.al_avanzar("upload", {"pending": len(nuevos) - n, "loaded": n})
+            except mapper.SinMapeo as e:
+                self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
+            except ErrorLaudus as e:
+                if e.mes_bloqueado:
+                    self.alerta("falla_laudus", f"mes bloqueado en Laudus: se deshace lo cargado en esta corrida ({e})")
+                    self._deshacer_corrida()
+                    return "mes_bloqueado"
+                self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
+
+        rechazados = [r for r in self.resultados if r.estado == "rechazado"]
+        if rechazados:
+            self.alerta("rechazados", f"{len(rechazados)} documentos no se cargaron")
+            estado = "con_observaciones"
+        self.al_avanzar("reconciliation")
+        if not self._cuadrar(docs):
+            estado = "con_observaciones"
+        return estado
+
+    def _existentes(self, docs: list[Documento]) -> set[str]:
+        llaves = set(self.almacen.cargados(self.cliente.rut_sii))
+        desde = min(d.fecha_emision for d in docs).isoformat() + "T00:00:00"
+        hasta = max(d.fecha_emision for d in docs).isoformat() + "T23:59:59"
+        if any(d.operacion == COMPRA for d in docs):
+            for f in self.laudus.compras_desde(desde, hasta):
+                llaves.add(self._llave_laudus(COMPRA, f, "supplier.VATId"))
+        if any(d.operacion == VENTA for d in docs):
+            for f in self.laudus.ventas_desde(desde, hasta):
+                llaves.add(self._llave_laudus(VENTA, f, "customer.VATId"))
+        return llaves
+
+    def _llave_laudus(self, op: str, fila: dict, campo_rut: str) -> str:
+        tipo = self.inverso.get(campo(fila, "docType.docTypeId"), "?:?").split(":")[-1]
+        rut = str(campo(fila, campo_rut) or "").upper().replace(".", "")
+        return f"{op}|{tipo}|{campo(fila, 'docNumber')}|{rut}"
+
+    def _contrapartes(self) -> tuple[dict[str, int], dict[str, int]]:
+        prov = {str(campo(f, "VATId")).upper().replace(".", ""): campo(f, "supplierId") for f in self.laudus.proveedores()}
+        cli = {str(campo(f, "VATId")).upper().replace(".", ""): campo(f, "customerId") for f in self.laudus.clientes()}
+        return prov, cli
+
+    def _crear_proveedores(self, faltan: dict[str, str]) -> dict[str, int]:
+        creados = {}
+        for rut, nombre in faltan.items():
+            try:
+                resp = self.laudus.crear_proveedor(rut, nombre or rut)
+                creados[rut] = campo(resp, "supplierId")
+            except ErrorLaudus as e:
+                self.alerta("rechazados", f"no se pudo crear el proveedor {rut}: {e}")
+        return creados
+
+    def _crear_clientes(self, faltan: dict[str, str], actuales: dict[str, int]) -> dict[str, int]:
+        if not faltan:
+            return {}
+        try:
+            self.laudus.crear_clientes_bulk(
+                [{"VATId": r, "legalName": n[:100] or r, "name": (n or r)[:50]} for r, n in faltan.items()])
+        except ErrorLaudus as e:
+            self.alerta("rechazados", f"no se pudieron crear {len(faltan)} clientes de ventas: {e}")
+            return {}
+        _, cli = self._contrapartes()  # releer para obtener los ids
+        return {r: cli[r] for r in faltan if r in cli}
+
+    def _cuadrar(self, docs: list[Documento]) -> bool:
+        en_laudus = {r.llave for r in self.resultados if r.estado in ("cargado", "duplicado")}
+        esperados = totales(docs)
+        logrados = totales([d for d in docs if d.llave in en_laudus])
+        dif = {t: {"rcv": esperados[t], "laudus": logrados.get(t)} for t in esperados if esperados[t] != logrados.get(t)}
+        self.resumen["cuadratura"] = {"ok": not dif, "diferencias": dif}
+        a, m = int(self.periodo[:4]), int(self.periodo[4:])
+        for op in (COMPRA, VENTA):
+            try:
+                self.resumen.setdefault("conciliacion_laudus", {})[op] = self.laudus.conciliacion(op, a, m)
+            except ErrorLaudus as e:
+                self.resumen.setdefault("conciliacion_laudus", {})[op] = f"no disponible: {e}"
+        if dif:
+            self.alerta("diferencias", f"la carga no cuadra con el RCV en los tipos {sorted(dif)}")
+        return not dif
+
+    def _deshacer_corrida(self) -> None:
+        for llave, op, id_ in reversed(self.creados_en_esta_corrida):
+            try:
+                self.laudus.borrar_compra(id_) if op == COMPRA else self.laudus.borrar_venta(id_)
+                self.almacen.quitar_cargado(self.cliente.rut_sii, llave)
+            except ErrorLaudus as e:
+                self.alerta("falla_laudus", f"no se pudo deshacer {llave}: {e}")
+
+
+def revertir(cliente: Cliente, periodo: str, almacen: AlmacenLocal, laudus_usuario: str,
+             laudus_clave: str, corrida_id: str | None = None) -> dict:
+    """Borra de Laudus solo lo que cargó el sistema para el cliente y período (o una corrida)."""
+    laudus = SesionLaudus(laudus_usuario, laudus_clave, cliente.laudus_vatid, contar=almacen.sumar_llamadas)
+    hechos, quedan = [], []
+    for llave, info in almacen.cargados(cliente.rut_sii).items():
+        if info.get("periodo") != periodo or (corrida_id and info.get("corrida") != corrida_id):
+            continue
+        id_, op = info["laudus_id"], info["operacion"]
+        try:
+            movs = laudus.pagos_compra(id_) if op == COMPRA else laudus.cobros_venta(id_)
+            if movs:
+                quedan.append({"llave": llave, "motivo": "tiene pagos o cobros aplicados"})
+                continue
+            laudus.borrar_compra(id_) if op == COMPRA else laudus.borrar_venta(id_)
+            almacen.quitar_cargado(cliente.rut_sii, llave)
+            hechos.append(llave)
+        except ErrorLaudus as e:
+            quedan.append({"llave": llave, "motivo": "mes bloqueado" if e.mes_bloqueado else str(e)})
+    registro = {
+        "id": f"{datetime.now():%Y%m%d-%H%M%S}_{cliente.rut_sii}_{periodo}_reversa",
+        "cliente": cliente.rut_sii, "periodo": periodo, "tipo": "reversa", "corrida_revertida": corrida_id,
+        "revertidos": hechos, "no_revertidos": quedan, "llamadas_laudus": laudus.llamadas,
+    }
+    almacen.guardar_corrida(registro)
+    return registro

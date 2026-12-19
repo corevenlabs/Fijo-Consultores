@@ -1,49 +1,71 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, onUnauthorized, setCsrfToken } from '../services/api';
 
-export const DEMO_SESSION_KEY = 'fijo-demo-session';
 const AuthContext = createContext(null);
-const demoUser = { name: 'Soledad C.', initials: 'SC', role: 'Administradora' };
 
-function hasDemoSession() {
-  try {
-    return sessionStorage.getItem(DEMO_SESSION_KEY) === 'active';
-  } catch {
-    return false;
-  }
-}
-
-// Demo-only access gate. Real authentication and authorization belong in the backend.
+// Autenticación real contra el backend: cookie de sesión HttpOnly + token CSRF en memoria.
 export function AuthProvider({ children }) {
-  const [authenticated, setAuthenticated] = useState(hasDemoSession);
+  const [checking, setChecking] = useState(true);
+  const [user, setUser] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
-  const signIn = () => {
-    if (signingIn || authenticated) return;
+  const [error, setError] = useState('');
+  const pending = useRef(null);
+
+  const clear = useCallback(() => {
+    setCsrfToken(null);
+    setUser(null);
+    setSigningIn(false);
+  }, []);
+
+  useEffect(() => {
+    onUnauthorized(clear);
+    let active = true;
+    api.auth.session()
+      .then(session => { if (active) { setCsrfToken(session.csrfToken); setUser(session.user); } })
+      .catch(() => {})
+      .finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, [clear]);
+
+  const signIn = async ({ username, password } = {}) => {
+    if (signingIn || user) return;
+    setError('');
+    if (!username || !password) {
+      setError('Ingresa tu usuario y contraseña.');
+      return;
+    }
     setSigningIn(true);
+    try {
+      const session = await api.auth.signIn({ username, password });
+      setCsrfToken(session.csrfToken);
+      pending.current = session.user;
+    } catch (err) {
+      setSigningIn(false);
+      setError(err.status === 401 ? 'Usuario o contraseña incorrectos.' : err.message);
+    }
   };
 
-  // Complete access after the logo finishes its active animation clock.
-  // Hidden tabs do not skip the transition.
+  // El acceso se concede cuando el servidor respondió y la animación del logo terminó.
   const completeSignIn = () => {
     if (!signingIn) return;
-    try {
-      sessionStorage.setItem(DEMO_SESSION_KEY, 'active');
-    } catch { /* Access still works when browser storage is unavailable. */ }
+    if (!pending.current) {
+      setSigningIn(false);
+      return;
+    }
     window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}#overview`);
-    setAuthenticated(true);
+    setUser(pending.current);
+    pending.current = null;
     setSigningIn(false);
   };
 
-  const signOut = () => {
-    try {
-      sessionStorage.removeItem(DEMO_SESSION_KEY);
-    } catch { /* Clear the in-memory session regardless of storage availability. */ }
+  const signOut = async () => {
+    try { await api.auth.signOut(); } catch { /* la sesión local se limpia igual */ }
     window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
-    setAuthenticated(false);
-    setSigningIn(false);
+    clear();
   };
 
   return (
-    <AuthContext.Provider value={{ authenticated, signingIn, signIn, completeSignIn, signOut, user: authenticated ? demoUser : null }}>
+    <AuthContext.Provider value={{ checking, authenticated: !!user, signingIn, signIn, completeSignIn, signOut, user, error }}>
       {children}
     </AuthContext.Provider>
   );

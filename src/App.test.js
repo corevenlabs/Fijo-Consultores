@@ -1,116 +1,75 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
-import { DEMO_SESSION_KEY } from './context/AuthContext';
-import { dashboardService } from './services/dashboardService';
-import { DashboardProvider, useDashboard } from './context/DashboardContext';
+import { installFakeBackend } from './testing/fakeBackend';
+
+let backend;
 beforeEach(() => {
-  localStorage.clear();
-  sessionStorage.clear();
-  sessionStorage.setItem(DEMO_SESSION_KEY, 'active');
   window.location.hash = '';
+  backend = installFakeBackend({ loggedIn: true });
 });
-afterEach(() => {
-  jest.restoreAllMocks();
-});
-test('shows the dashboard and opens a review with a concrete explanation', async () => {
+afterEach(() => jest.restoreAllMocks());
+
+test('muestra el panel con datos del servidor y explica la alerta de un cliente', async () => {
   render(<App />);
-  await screen.findByRole('heading', {
-    name: /Todo bajo control/
-  });
-  fireEvent.click(screen.getByRole('button', {
-    name: /Diferencia por cuadrar/
-  }));
-  expect(await screen.findByRole('heading', {
-    name: 'Detalle del cliente'
-  })).toBeInTheDocument();
-  expect(screen.getByText(/La carga está pausada/)).toBeInTheDocument();
-});
-function ContextProbe({
-  expose
-}) {
-  const state = useDashboard();
-  expose(state);
-  return <div>{state.loading ? 'loading' : 'ready'}</div>;
-}
-test('loads pending clients once, preserves period history, and refuses blocked clients', async () => {
-  let state;
-  jest.spyOn(dashboardService, 'runLoad').mockImplementation(async progress => progress(4));
-  render(<DashboardProvider><ContextProbe expose={value => {
-      state = value;
-    }} /></DashboardProvider>);
-  await screen.findByText('ready');
-  await act(async () => {
-    await state.loadClients(['3', '4']);
-  });
-  expect(state.clients.find(c => c.id === '3').status).toBe('completed');
-  expect(state.clients.find(c => c.id === '4').status).toBe('blocked');
-  expect(state.history).toHaveLength(2);
-  const api = state.clients.find(c => c.id === '3').api;
-  await act(async () => {
-    await state.loadClients(['3']);
-  });
-  expect(state.history).toHaveLength(2);
-  expect(state.clients.find(c => c.id === '3').api).toBe(api);
-  act(() => state.setPeriod('2026-10'));
-  expect(state.clients.find(c => c.id === '3').status).toBe('pending');
-  act(() => state.setPeriod('2026-11'));
-  expect(state.clients.find(c => c.id === '3').status).toBe('completed');
-  act(() => state.toggleClient('3'));
-  expect(state.clients.find(c => c.id === '3').active).toBe(false);
-  expect(state.history).toHaveLength(2);
-  expect(state.clients.find(c => c.id === '3').loaded).toBe(128);
-});
-test('rejects duplicate RUTs and keeps newly created clients in the selected period', async () => {
-  let state;
-  render(<DashboardProvider><ContextProbe expose={value => {
-      state = value;
-    }} /></DashboardProvider>);
-  await screen.findByText('ready');
-  expect(() => state.addClient({
-    name: 'Duplicado',
-    rut: '761234506'
-  })).toThrow('Ya existe un cliente con ese RUT.');
-  act(() => state.addClient({
-    name: 'Cliente Nuevo',
-    rut: '76.123.456-0'
-  }));
-  expect(state.clients.find(c => c.name === 'Cliente Nuevo').status).toBe('pending');
-  await waitFor(() => expect(JSON.parse(localStorage.getItem('fijo-demo-v1')).clients).toHaveLength(9));
+  await screen.findByRole('heading', { name: /Todo bajo control/ });
+  fireEvent.click(screen.getByRole('button', { name: /Diferencia por cuadrar/ }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getByText(/no cuadra con el RCV/)).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: 'Revertir carga' })).toBeInTheDocument();
 });
 
-test('navigates to deactivated clients from the sidebar and restores a client without losing history', async () => {
+test('carga un cliente y luego revierte su carga desde el detalle', async () => {
   window.location.hash = 'clients';
   render(<App />);
-  const activeSection = await screen.findByRole('region', { name: 'Clientes activos' });
-  expect(screen.queryByRole('region', { name: 'Clientes desactivados' })).not.toBeInTheDocument();
+  const section = await screen.findByRole('region', { name: 'Clientes activos' });
+  fireEvent.click(within(section).getByRole('button', { name: 'Cargar mes' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Confirmar carga/ }));
+  expect(await screen.findByText(/Carga completada/)).toBeInTheDocument();
+  const load = backend.calls.find(c => c.path === '/loads');
+  expect(load.headers['Idempotency-Key']).toBeTruthy();
+  expect(load.body.clientIds).toEqual(['761234501']);
 
-  fireEvent.click(within(activeSection).getByRole('button', { name: /Comercial Los Andes/ }));
+  fireEvent.click(within(section).getByRole('button', { name: /Comercial Los Andes/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Revertir carga' }));
+  expect(screen.getByText(/solo los documentos que cargó el sistema/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar reversa' }));
+  expect(await screen.findByText(/Reversa terminada: 10 documento/)).toBeInTheDocument();
+});
+
+test('agrega un cliente con clave del SII y rechaza un RUT duplicado', async () => {
+  window.location.hash = 'clients';
+  render(<App />);
+  await screen.findByRole('region', { name: 'Clientes activos' });
+  const open = () => fireEvent.click(screen.getByRole('button', { name: /Nuevo cliente/ }));
+  const fill = (name, rut) => {
+    fireEvent.change(screen.getByLabelText('Nombre o razón social'), { target: { value: name } });
+    fireEvent.change(screen.getByLabelText('RUT de la empresa'), { target: { value: rut } });
+    fireEvent.change(screen.getByLabelText('Clave del SII'), { target: { value: 'clave-sii' } });
+    fireEvent.click(screen.getByRole('button', { name: /Agregar cliente/ }));
+  };
+  open();
+  fill('Duplicado', '76.123.450-1');
+  expect(await screen.findByText('Ya existe un cliente con ese RUT.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+  open();
+  fill('Cliente Nuevo', '76.123.456-0');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  const post = backend.calls.filter(c => c.path === '/clients' && c.method === 'POST').at(-1);
+  expect(post.body).toMatchObject({ name: 'Cliente Nuevo', siiPassword: 'clave-sii', laudusVatId: '76.123.456-0' });
+  expect(await screen.findByRole('button', { name: /Cliente Nuevo/ })).toBeInTheDocument();
+});
+
+test('desactiva un cliente (borra su clave) y lo reactiva desde clientes desactivados', async () => {
+  window.location.hash = 'clients';
+  render(<App />);
+  const section = await screen.findByRole('region', { name: 'Clientes activos' });
+  fireEvent.click(within(section).getByRole('button', { name: /Comercial Los Andes/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Desactivar cliente' }));
-  const dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByText('Desactivado')).toHaveClass('inactive');
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar ventana' }));
-  expect(within(activeSection).queryByRole('button', { name: /Comercial Los Andes/ })).not.toBeInTheDocument();
-
-  const inactiveLink = screen.getByRole('link', { name: /Clientes desactivados/ });
-  expect(within(inactiveLink).getByText('1')).toBeInTheDocument();
-  fireEvent.click(inactiveLink);
-  const inactiveSection = await screen.findByRole('region', { name: 'Clientes desactivados' });
-  expect(window.location.hash).toBe('#inactive-clients');
-  expect(inactiveLink).toHaveAttribute('aria-current', 'page');
-  expect(screen.queryByRole('region', { name: 'Clientes activos' })).not.toBeInTheDocument();
-  const inactiveClient = within(inactiveSection).getByText('Comercial Los Andes').closest('button');
-  expect(inactiveClient.closest('tr')).toHaveClass('inactive-client-row');
-  expect(within(inactiveSection).getByText('Desactivado')).toHaveClass('inactive');
-  expect(within(inactiveSection).queryByRole('checkbox')).not.toBeInTheDocument();
-  const stored = JSON.parse(localStorage.getItem('fijo-demo-v1'));
-  expect(stored.history).toHaveLength(1);
-  expect(stored.periods['2026-11']['1'].loaded).toBe(286);
-
-  fireEvent.click(within(inactiveSection).getByRole('button', { name: 'Reactivar Comercial Los Andes' }));
-  expect(within(inactiveSection).getByText('No hay clientes desactivados')).toBeInTheDocument();
-  expect(within(inactiveLink).getByText('0')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('link', { name: /^Clientes \d/ }));
-  const restoredSection = await screen.findByRole('region', { name: 'Clientes activos' });
-  expect(within(restoredSection).getByRole('button', { name: /Comercial Los Andes/ })).toBeInTheDocument();
-  expect(JSON.parse(localStorage.getItem('fijo-demo-v1')).history).toHaveLength(1);
+  await waitFor(() => expect(backend.clients[0].active).toBe(false));
+  expect(backend.clients[0].siiConfigured).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Cerrar ventana' }));
+  fireEvent.click(screen.getByRole('link', { name: /Clientes desactivados/ }));
+  const inactive = await screen.findByRole('region', { name: 'Clientes desactivados' });
+  fireEvent.click(within(inactive).getByRole('button', { name: 'Reactivar Comercial Los Andes' }));
+  await waitFor(() => expect(within(inactive).getByText('No hay clientes desactivados')).toBeInTheDocument());
 });

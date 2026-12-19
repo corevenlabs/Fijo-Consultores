@@ -1,0 +1,5 @@
+{
+  "_nota": "Código SII -> docTypeId de Laudus. Llenar con 'python -m rcv_laudus tipos --cliente RUT'. Se puede separar por operación: 'COMPRA:33'.",
+  "COMPRA:33": null, "COMPRA:34": null, "COMPRA:46": null, "COMPRA:56": null, "COMPRA:61": null,
+  "VENTA:33": null, "VENTA:34": null, "VENTA:56": null, "VENTA:61": null, "VENTA:43": null
+}

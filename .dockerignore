@@ -1,0 +1,8 @@
+node_modules
+build
+.git
+backend/.venv
+backend/estado
+backend/**/__pycache__
+*.csv
+.env*

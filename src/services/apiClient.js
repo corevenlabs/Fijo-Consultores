@@ -1,3 +1,4 @@
+/* global globalThis */
 import { integrationConfig } from '../config/integrations';
 
 export class ApiError extends Error {
@@ -40,17 +41,18 @@ export function createApiClient({
       const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
       try {
         const csrf = getCsrfToken();
+        const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
         const response = await fetchImpl(`${base}${path}${suffix}`, {
           method,
           credentials: 'include',
           signal: controller.signal,
           headers: {
             Accept: 'application/json',
-            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
             ...(csrf && !['GET', 'HEAD'].includes(method.toUpperCase()) ? { 'X-CSRF-Token': csrf } : {}),
             ...headers,
           },
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(body !== undefined ? { body: isForm ? body : JSON.stringify(body) } : {}),
         });
         const text = response.status === 204 ? '' : await response.text();
         let payload = null;

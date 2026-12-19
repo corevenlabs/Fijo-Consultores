@@ -1,20 +1,70 @@
+import { useState } from 'react';
 import Modal from './Modal';
 import StatusBadge from './StatusBadge';
 import Icon from './Icon';
 import { useDashboard } from '../context/DashboardContext';
 import { money, number, periodLabel } from '../utils/format';
-export default function ClientDetail({
-  clientId,
-  onClose,
-  onLoad
-}) {
-  const {
-    clients,
-    period,
-    toggleClient,
-    job
-  } = useDashboard();
+
+const ALERTS = {
+  falla_sii: 'SII',
+  archivo: 'Archivo',
+  falla_laudus: 'Laudus',
+  diferencias: 'Cuadratura',
+  rechazados: 'Rechazados',
+  cuota: 'Cuota',
+  no_ejecutada: 'Corrida',
+};
+
+export default function ClientDetail({ clientId, onClose, onLoad }) {
+  const { clients, period, toggleClient, job, revertClient, uploadRcv, updateClient } = useDashboard();
+  const [mode, setMode] = useState(null); // 'revert' | 'upload' | 'password'
+  const [files, setFiles] = useState({});
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
   const client = clients.find(c => c.id === clientId);
   if (!client) return null;
-  return <Modal title="Detalle del cliente" onClose={onClose}><div className={`detail-identity ${!client.active ? 'inactive-client-identity' : ''}`}><span className={`avatar ${client.active ? client.color : 'inactive'}`}>{client.initials}</span><div><h3>{client.name}</h3><p>{client.rut}</p>{!client.active && <StatusBadge status="inactive" />}</div></div><div className="detail-period"><span>{periodLabel(period)}</span><StatusBadge status={client.status} /></div><div className="detail-grid"><div><small>Documentos encontrados</small><strong>{number(client.documents)}</strong></div><div><small>Documentos cargados</small><strong>{number(client.loaded)}</strong></div><div><small>Diferencia por revisar</small><strong>{money(client.difference)}</strong></div><div><small>Llamadas API del mes</small><strong>{number(client.api)} <small>/ 2.000</small></strong></div></div>{client.status === 'review' && <div className="callout warning"><Icon name="alert" /><p>Hay una diferencia de {money(client.difference)}. La carga está pausada hasta revisar los documentos con el equipo contable. Esta demostración no incluye documentos tributarios reales.</p></div>}{client.status === 'blocked' && <div className="callout warning"><Icon name="lock" /><p>El período está cerrado en Laudus. Solicita su apertura y vuelve a verificar antes de cargar. No se han enviado documentos.</p></div>}<p className="muted small">Desactivar un cliente conserva sus cargas y su historial.</p><div className="modal-actions"><button className="button secondary" disabled={!!job} onClick={() => toggleClient(client.id)}>{client.active ? 'Desactivar cliente' : 'Reactivar cliente'}</button>{client.active && client.status === 'pending' && <button className="button primary" disabled={!!job} onClick={() => onLoad([client.id])}>Preparar carga<Icon name="arrow" size={17} /></button>}</div></Modal>;
+  const busy = !!job;
+  const suppliers = Object.entries(client.newSuppliers || {});
+  const alerts = client.alerts || [];
+
+  const savePassword = async e => {
+    e.preventDefault();
+    if (!password) return;
+    try {
+      await updateClient(client.id, { siiPassword: password });
+      setPassword('');
+      setMode(null);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return <Modal title="Detalle del cliente" onClose={onClose}>
+    <div className={`detail-identity ${!client.active ? 'inactive-client-identity' : ''}`}><span className={`avatar ${client.active ? client.color : 'inactive'}`}>{client.initials}</span><div><h3>{client.name}</h3><p>{client.rut}{client.laudusVatId ? ` · Laudus ${client.laudusVatId}` : ''}</p>{!client.active && <StatusBadge status="inactive" />}</div></div>
+    <div className="detail-period"><span>{periodLabel(period)}</span><StatusBadge status={client.status} /></div>
+    <div className="detail-grid"><div><small>Documentos en el RCV</small><strong>{number(client.documents)}</strong></div><div><small>Documentos en Laudus</small><strong>{number(client.loaded)}</strong></div><div><small>Diferencia por revisar</small><strong>{money(client.difference)}</strong></div><div><small>Llamadas API del mes</small><strong>{number(client.api)} <small>/ 2.000</small></strong></div></div>
+    {client.active && !client.siiConfigured && <div className="callout warning"><Icon name="lock" /><p>Falta la clave del SII. Sin ella no se puede descargar su RCV.</p></div>}
+    {alerts.map((a, i) => <div className="callout warning" key={i}><Icon name={a.tipo === 'falla_laudus' && /bloque/i.test(a.mensaje) ? 'lock' : 'alert'} /><p><strong>{ALERTS[a.tipo] || a.tipo}:</strong> {a.mensaje}</p></div>)}
+    {suppliers.length > 0 && <div className="callout"><Icon name="users" /><p><strong>{suppliers.length} proveedor(es) nuevo(s) sin cuenta contable</strong>: {suppliers.slice(0, 5).map(([rut, name]) => `${name || rut}`).join(', ')}{suppliers.length > 5 ? '…' : ''}. Asígnales la cuenta en Laudus.</p></div>}
+
+    {mode === 'revert' && <div className="callout warning"><Icon name="alert" /><p>Se eliminarán de Laudus <strong>solo los documentos que cargó el sistema</strong> para {periodLabel(period)}. Lo ingresado a mano no se toca. Los documentos con pagos o de un mes bloqueado no se eliminan.</p></div>}
+    {mode === 'upload' && <div className="upload-fields"><label className="field">RCV de compras (CSV del SII)<input type="file" accept=".csv,text/csv" onChange={e => setFiles({ ...files, purchases: e.target.files[0] })} /></label><label className="field">RCV de ventas (CSV del SII)<input type="file" accept=".csv,text/csv" onChange={e => setFiles({ ...files, sales: e.target.files[0] })} /></label></div>}
+    {mode === 'password' && <form onSubmit={savePassword}><label className="field">Nueva clave del SII<input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /></label></form>}
+    {error && <p className="error-text" role="alert">{error}</p>}
+
+    <p className="muted small">Desactivar un cliente elimina su clave del SII y conserva sus cargas y su historial.</p>
+    <div className="modal-actions">
+      {!mode && <>
+        <button className="button secondary" disabled={busy} onClick={() => toggleClient(client.id)}>{client.active ? 'Desactivar cliente' : 'Reactivar cliente'}</button>
+        {client.active && <button className="button secondary" disabled={busy} onClick={() => setMode('password')}>{client.siiConfigured ? 'Cambiar clave SII' : 'Agregar clave SII'}</button>}
+        {client.active && <button className="button secondary" disabled={busy} onClick={() => setMode('upload')}>Subir CSV</button>}
+        {client.active && client.loaded > 0 && <button className="button secondary" disabled={busy} onClick={() => setMode('revert')}>Revertir carga</button>}
+        {client.active && client.siiConfigured && <button className="button primary" disabled={busy} onClick={() => onLoad([client.id])}>{client.status === 'pending' ? 'Preparar carga' : 'Volver a cargar'}<Icon name="arrow" size={17} /></button>}
+      </>}
+      {mode && <button className="button secondary" onClick={() => { setMode(null); setError(''); }}>Cancelar</button>}
+      {mode === 'revert' && <button className="button primary" disabled={busy} onClick={() => { setMode(null); revertClient(client.id); onClose(); }}>Confirmar reversa</button>}
+      {mode === 'upload' && <button className="button primary" disabled={busy || (!files.purchases && !files.sales)} onClick={() => { setMode(null); uploadRcv(client.id, files); onClose(); }}>Cargar archivos<Icon name="arrow" size={17} /></button>}
+      {mode === 'password' && <button className="button primary" disabled={!password} onClick={savePassword}>Guardar clave</button>}
+    </div>
+  </Modal>;
 }
