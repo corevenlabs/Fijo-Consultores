@@ -14,7 +14,7 @@ El acceso al proyecto de Fijo está en **ventas@corevenlabs.com**. Usa un perfil
 ```sh
 gcloud config configurations create fijo --no-activate
 gcloud config set account ventas@corevenlabs.com --configuration=fijo
-gcloud auth login ventas@corevenlabs.com          # una vez; no cambia el perfil activo
+gcloud auth login ventas@corevenlabs.com --configuration=fijo   # una vez; no toca el perfil personal
 ```
 Para un comando suelto contra Fijo: `gcloud --configuration=fijo ...`.
 
