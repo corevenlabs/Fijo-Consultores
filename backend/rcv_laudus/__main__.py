@@ -35,7 +35,7 @@ from .almacen import AlmacenLocal
 from .corrida import Corrida, revertir
 from .laudus_client import SesionLaudus
 from .modelos import Cliente
-from .rcv_parser import leer_rcv, totales
+from .rcv_parser import ErrorArchivo, leer_rcv, totales
 from .sii_client import ErrorSII, descargar_rcv
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -151,7 +151,11 @@ def main() -> None:
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 destino.write_text(csv, encoding="utf-8")
                 print(f"   guardado en {destino}")
-                docs, errores = leer_rcv(csv, args.periodo, op)
+                try:
+                    docs, errores = leer_rcv(csv, args.periodo, op)
+                except ErrorArchivo as e:
+                    print(f"   lector: FALLA {e}")
+                    continue
                 print(f"   lector: {len(docs)} documento(s) reconocidos, {len(errores)} con error")
                 for e in errores[:5]:
                     print("     ⚠", e)

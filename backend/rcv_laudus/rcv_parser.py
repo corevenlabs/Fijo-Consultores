@@ -57,6 +57,46 @@ COLUMNAS_VENTA = {
 }
 OBLIGATORIAS = ["tipo_doc", "folio", "fecha_emision", "rut", "monto_total"]
 
+# Encabezados oficiales del "detalle" del RCV (descarga manual del SII).
+# La descarga por la página del RCV entrega solo las filas (sin esta línea),
+# así que se agregan para dejar el CSV igual al que baja una persona.
+# Ventas confirmado con datos reales (2026-11: 43 columnas + ';' final).
+ENCABEZADO_VENTA = (
+    "Nro;Tipo Doc;Tipo Venta;Rut cliente;Razon Social;Folio;Fecha Docto;Fecha Recepcion;"
+    "Fecha Acuse Recibo;Fecha Reclamo;Monto Exento;Monto Neto;Monto IVA;Monto total;"
+    "IVA Retenido Total;IVA Retenido Parcial;IVA no retenido;IVA propio;IVA Terceros;"
+    "RUT Emisor Liquid. Factura;Neto Comision Liquid. Factura;Exento Comision Liquid. Factura;"
+    "IVA Comision Liquid. Factura;IVA fuera de plazo;Tipo Docto. Referencia;Folio Docto. Referencia;"
+    "Num. Ident. Receptor Extranjero;Nacionalidad Receptor Extranjero;Credito empresa constructora;"
+    "Impto. Zona Franca (Ley 18211);Garantia Dep. Envases;Indicador Venta sin Costo;"
+    "Indicador Servicio Periodico;Monto No facturable;Total Monto Periodo;"
+    "Venta Pasajes Transporte Nacional;Venta Pasajes Transporte Internacional;Numero Interno;"
+    "Codigo Sucursal;NCE o NDE sobre Fact. de Compra;Codigo Otro Imp.;Valor Otro Imp.;Tasa Otro Imp."
+)
+# Compras: formato oficial conocido; falta confirmarlo con un mes con compras.
+ENCABEZADO_COMPRA = (
+    "Nro;Tipo Doc;Tipo Compra;RUT Proveedor;Razon Social;Folio;Fecha Docto;Fecha Recepcion;"
+    "Fecha Acuse;Monto Exento;Monto Neto;Monto IVA Recuperable;Monto Iva No Recuperable;"
+    "Codigo IVA No Rec.;Monto Total;Monto Neto Activo Fijo;IVA Activo Fijo;IVA uso Comun;"
+    "Impto. Sin Derecho a Credito;IVA No Retenido;Tabacos Puros;Tabacos Cigarrillos;"
+    "Tabacos Elaborados;NCE o NDE sobre Fact. de Compra;Codigo Otro Impuesto;"
+    "Valor Otro Impuesto;Tasa Otro Impuesto"
+)
+
+
+def _es_encabezado(linea: str) -> bool:
+    return "folio" in {_norm(c) for c in linea.split(";")}
+
+
+def normalizar_csv(texto: str, operacion: str) -> str:
+    """Quita líneas vacías y, si faltan los títulos de columna, pone los oficiales."""
+    lineas = [l for l in (texto or "").lstrip("\ufeff").splitlines() if l.strip()]
+    if not lineas:
+        return ""
+    if not _es_encabezado(lineas[0]):
+        lineas.insert(0, ENCABEZADO_COMPRA if operacion == COMPRA else ENCABEZADO_VENTA)
+    return "\n".join(lineas)
+
 
 def _entero(valor: str) -> int:
     v = (valor or "").strip().replace(".", "").replace(",", ".")
@@ -97,7 +137,7 @@ def _mapear_columnas(encabezado: list[str], operacion: str) -> dict[str, int]:
                 break
     faltan = [c for c in OBLIGATORIAS if c not in indice]
     if faltan:
-        raise ErrorArchivo(f"faltan columnas {faltan} en el encabezado: {encabezado}")
+        raise ErrorArchivo(f"faltan columnas {faltan}; el archivo no tiene el formato del detalle del RCV")
     return indice
 
 
@@ -119,6 +159,10 @@ def leer_rcv(texto: str, periodo: str, operacion: str | None = None) -> tuple[li
     lineas = [l for l in texto.splitlines() if l.strip()]
     if not lineas:
         return [], []
+    if not _es_encabezado(lineas[0]):
+        if not operacion:
+            raise ErrorArchivo("el archivo no trae la fila de títulos y no se sabe si es de compras o de ventas")
+        lineas = normalizar_csv(texto, operacion).splitlines()
     lector = csv.reader(io.StringIO("\n".join(lineas)), delimiter=";")
     encabezado = next(lector)
     op = operacion or detectar_operacion(encabezado)

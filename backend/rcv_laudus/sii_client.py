@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from .rcv_parser import normalizar_csv
+
 try:
     import truststore
 
@@ -183,7 +185,8 @@ class SesionSII:
             "estadoContab": "REGISTRO",
         })
         lineas = resp.get("data") or []
-        return lineas if isinstance(lineas, str) else "\n".join(lineas)
+        texto = lineas if isinstance(lineas, str) else "\n".join(lineas)
+        return normalizar_csv(texto, operacion)
 
     def descargar_detalle(self, operacion: str, periodo: str) -> str:
         """Devuelve el CSV del detalle del Registro (operacion: COMPRA o VENTA; periodo: AAAAMM).
