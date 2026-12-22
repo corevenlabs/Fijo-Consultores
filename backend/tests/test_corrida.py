@@ -55,7 +55,16 @@ class LaudusFalso:
                  "supplier_VATId": next(r for r, s in self.prov.items() if s == v["supplier"]["supplierId"])}
                 for i, v in self.compras.items()]
 
-    def ventas_desde(self, d, h): self._c(); return []
+    def ventas_desde(self, d, h):
+        self._c()
+        return [{"salesInvoiceId": i, "docType_docTypeId": v["docType"]["docTypeId"], "docNumber": v["docNumber"],
+                 "customer_VATId": "", "nullDoc": v.get("nullDoc", False)} for i, v in self.ventas.items()]
+
+    def preparar_ventas(self, bodega=None): self._c(); return {"bodega": "001", "afecto": 1, "exento": 2}
+
+    def anular_venta(self, i): self._c(); self.ventas[i]["nullDoc"] = True
+
+    def reactivar_venta(self, i, dto): self._c(); self.ventas[i] = {**dto, "nullDoc": False}; return {"salesInvoiceId": i}
 
     def crear_proveedor(self, rut, nombre):
         self._c(); self.sig += 1; self.prov[rut] = self.sig; return {"supplierId": self.sig}
@@ -74,8 +83,9 @@ class LaudusFalso:
     def crear_compra(self, dto): return self._crear(self.compras, dto, "purchaseInvoiceId")
     def crear_venta(self, dto): return self._crear(self.ventas, dto, "salesInvoiceId")
     def borrar_compra(self, i): self._c(); del self.compras[i]
-    def borrar_venta(self, i): self._c(); del self.ventas[i]
+    def borrar_venta(self, i): raise AssertionError("Laudus no permite borrar ventas: se anulan")
     def pagos_compra(self, i): self._c(); return []
+    def compras_pagadas(self, desde): self._c(); return getattr(self, "pagadas", set())
     def cobros_venta(self, i): self._c(); return []
     def conciliacion(self, op, a, m): self._c(); return []
 
@@ -137,9 +147,24 @@ class Pruebas(unittest.TestCase):
         rev = mod.revertir(self.cli, "202511", self.alm, "u", "p")
         self.assertEqual(len(rev["revertidos"]), 4)
         self.assertEqual(list(self.falso.compras), [manual_id])
+        # La venta no se borra (Laudus no lo permite): queda anulada.
+        self.assertEqual([v["nullDoc"] for v in self.falso.ventas.values()], [True])
         r = self.correr()
         self.assertEqual(r["estado"], "ok")
         self.assertEqual(len(self.falso.compras), 4)
+        # Al reprocesar se reactiva la misma venta (mismo folio), sin crear otra.
+        self.assertEqual(len(self.falso.ventas), 1)
+        venta = next(iter(self.falso.ventas.values()))
+        self.assertFalse(venta["nullDoc"])
+        self.assertEqual((venta["warehouse"], venta["items"][0]["VAT"]), ({"warehouseId": "001"}, 38000))
+
+    def test_compra_con_pago_no_se_revierte(self):
+        self.correr()
+        pagada = next(iter(self.falso.compras))
+        self.falso.pagadas = {str(pagada)}
+        rev = mod.revertir(self.cli, "202511", self.alm, "u", "p")
+        self.assertIn(pagada, self.falso.compras)
+        self.assertEqual([q["motivo"] for q in rev["no_revertidos"]], ["tiene pagos o cobros aplicados"])
 
     def test_cuota_insuficiente(self):
         self.alm.sumar_llamadas("99999999-9", 1995)

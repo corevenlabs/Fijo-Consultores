@@ -25,7 +25,7 @@ from .rcv_parser import ErrorArchivo, leer_rcv, totales
 from .sii_client import ClaveInvalida, ErrorSII, descargar_rcv
 
 CUOTA_MENSUAL = 2000
-LLAMADAS_FIJAS = 12  # login, listados, conciliación (estimación conservadora)
+LLAMADAS_FIJAS = 16  # login, listados, bodega/productos de venta, conciliación (estimación conservadora)
 
 
 def _rango_periodo(periodo: str) -> tuple[str, str]:
@@ -163,6 +163,15 @@ class Corrida:
                     self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
             return "simulado"
 
+        cfg_ventas = None
+        if any(d.operacion == VENTA for d in nuevos):
+            try:
+                cfg_ventas = self.laudus.preparar_ventas()
+            except ErrorLaudus as e:
+                self.alerta("falla_laudus", f"no se pudo preparar bodega/productos para ventas: {e}")
+                nuevos = [d for d in nuevos if d.operacion != VENTA]
+        anulados = {k[len("ANULADO|"):]: v for k, v in self.almacen.cargados(self.cliente.rut_sii).items()
+                    if k.startswith("ANULADO|")}
         proveedores.update(self._crear_proveedores(faltan_prov))
         clientes.update(self._crear_clientes(faltan_cli, clientes))
         self.resumen["proveedores_nuevos"] = faltan_prov  # el panel los muestra "sin cuenta"
@@ -175,8 +184,14 @@ class Corrida:
                 self.resultados.append(ResultadoDoc(d.llave, "rechazado", "no se pudo crear la contraparte"))
                 continue
             try:
-                dto = mapper.a_dto(d, self.tipos, contraparte)
-                resp = self.laudus.crear_compra(dto) if d.operacion == COMPRA else self.laudus.crear_venta(dto)
+                dto = mapper.a_dto(d, self.tipos, contraparte, cfg_ventas,
+                                   getattr(self, "cuentas_proveedor", {}).get(contraparte))
+                if d.operacion == VENTA and d.llave in anulados:
+                    # Se había revertido (anulado): se reusa el mismo documento.
+                    resp = self.laudus.reactivar_venta(anulados[d.llave]["laudus_id"], dto)
+                    self.almacen.quitar_cargado(self.cliente.rut_sii, f"ANULADO|{d.llave}")
+                else:
+                    resp = self.laudus.crear_compra(dto) if d.operacion == COMPRA else self.laudus.crear_venta(dto)
                 id_ = campo(resp, "purchaseInvoiceId" if d.operacion == COMPRA else "salesInvoiceId")
                 self.almacen.registrar_cargado(self.cliente.rut_sii, d.llave, {
                     "laudus_id": id_, "operacion": d.operacion, "periodo": self.periodo,
@@ -194,6 +209,10 @@ class Corrida:
                     self.alerta("falla_laudus", f"mes bloqueado en Laudus: se deshace lo cargado en esta corrida ({e})")
                     self._deshacer_corrida()
                     return "mes_bloqueado"
+                if "ya existe" in str(e).lower():
+                    # Laudus ya lo tiene (cargado a mano o fuera del rango de fechas revisado).
+                    self.resultados.append(ResultadoDoc(d.llave, "duplicado", "Laudus indica que ya existe"))
+                    continue
                 self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
 
         rechazados = [r for r in self.resultados if r.estado == "rechazado"]
@@ -214,16 +233,23 @@ class Corrida:
                 llaves.add(self._llave_laudus(COMPRA, f, "supplier.VATId"))
         if any(d.operacion == VENTA for d in docs):
             for f in self.laudus.ventas_desde(desde, hasta):
+                if campo(f, "nullDoc"):
+                    continue  # anulada: si es nuestra se reactiva al cargar
                 llaves.add(self._llave_laudus(VENTA, f, "customer.VATId"))
         return llaves
 
     def _llave_laudus(self, op: str, fila: dict, campo_rut: str) -> str:
         # Laudus entrega el folio de compras como decimal (45254.0) y los RUT con puntos.
         tipo = self.inverso.get(campo(fila, "docType.docTypeId"), "?:?").split(":")[-1]
+        if op == VENTA:
+            return f"{op}|{tipo}|{_folio(campo(fila, 'docNumber'))}"
         return f"{op}|{tipo}|{_folio(campo(fila, 'docNumber'))}|{_rut_norm(campo(fila, campo_rut))}"
 
     def _contrapartes(self) -> tuple[dict[str, int], dict[str, int]]:
-        prov = {_rut_norm(campo(f, "VATId")): campo(f, "supplierId") for f in self.laudus.proveedores()}
+        filas = self.laudus.proveedores()
+        prov = {_rut_norm(campo(f, "VATId")): campo(f, "supplierId") for f in filas}
+        self.cuentas_proveedor = {campo(f, "supplierId"): campo(f, "accountExpenditure.accountId")
+                                  for f in filas if campo(f, "accountExpenditure.accountId")}
         cli = {_rut_norm(campo(f, "VATId")): campo(f, "customerId") for f in self.laudus.clientes()}
         prov.pop("", None)
         cli.pop("", None)
@@ -242,12 +268,20 @@ class Corrida:
     def _crear_clientes(self, faltan: dict[str, str], actuales: dict[str, int]) -> dict[str, int]:
         if not faltan:
             return {}
+        # Laudus exige giro, dirección y comuna para un cliente; el RCV no los trae.
+        # Se crean con "POR COMPLETAR" y se informan como clientes nuevos para que Fijo los complete.
+        relleno = {"activityName": POR_COMPLETAR, "addressBilling": POR_COMPLETAR, "countyBilling": POR_COMPLETAR,
+                   "cityBilling": POR_COMPLETAR, "address": POR_COMPLETAR, "county": POR_COMPLETAR, "city": POR_COMPLETAR}
         try:
-            self.laudus.crear_clientes_bulk(
-                [{"VATId": r, "legalName": n[:100] or r, "name": (n or r)[:50]} for r, n in faltan.items()])
+            resp = self.laudus.crear_clientes_bulk(
+                [{"VATId": r, "legalName": (n or r)[:100], "name": (n or r)[:50], **relleno} for r, n in faltan.items()])
         except ErrorLaudus as e:
             self.alerta("rechazados", f"no se pudieron crear {len(faltan)} clientes de ventas: {e}")
             return {}
+        for item in resp if isinstance(resp, list) else []:
+            if str(item.get("status", "")).lower() != "valid":
+                motivo = str(item.get("message", "")).replace("\n", "; ")
+                self.alerta("rechazados", f"no se pudo crear el cliente {item.get('name')}: {motivo}")
         _, cli = self._contrapartes()  # releer para obtener los ids
         return {r: cli[r] for r in faltan if r in cli}
 
@@ -270,8 +304,7 @@ class Corrida:
     def _deshacer_corrida(self) -> None:
         for llave, op, id_ in reversed(self.creados_en_esta_corrida):
             try:
-                self.laudus.borrar_compra(id_) if op == COMPRA else self.laudus.borrar_venta(id_)
-                self.almacen.quitar_cargado(self.cliente.rut_sii, llave)
+                _quitar(self.laudus, self.almacen, self.cliente.rut_sii, llave, op, id_)
             except ErrorLaudus as e:
                 self.alerta("falla_laudus", f"no se pudo deshacer {llave}: {e}")
 
@@ -281,17 +314,24 @@ def revertir(cliente: Cliente, periodo: str, almacen: AlmacenLocal, laudus_usuar
     """Borra de Laudus solo lo que cargó el sistema para el cliente y período (o una corrida)."""
     laudus = SesionLaudus(laudus_usuario, laudus_clave, cliente.laudus_vatid, contar=almacen.sumar_llamadas)
     hechos, quedan = [], []
+    pagadas: set | None = None
     for llave, info in almacen.cargados(cliente.rut_sii).items():
+        if llave.startswith("ANULADO|"):
+            continue
         if info.get("periodo") != periodo or (corrida_id and info.get("corrida") != corrida_id):
             continue
         id_, op = info["laudus_id"], info["operacion"]
         try:
-            movs = laudus.pagos_compra(id_) if op == COMPRA else laudus.cobros_venta(id_)
+            if op == COMPRA:
+                if pagadas is None:  # una sola consulta para todas las compras del período
+                    pagadas = laudus.compras_pagadas(f"{periodo[:4]}-{periodo[4:]}-01T00:00:00")
+                movs = str(id_) in pagadas
+            else:
+                movs = laudus.cobros_venta(id_)
             if movs:
                 quedan.append({"llave": llave, "motivo": "tiene pagos o cobros aplicados"})
                 continue
-            laudus.borrar_compra(id_) if op == COMPRA else laudus.borrar_venta(id_)
-            almacen.quitar_cargado(cliente.rut_sii, llave)
+            _quitar(laudus, almacen, cliente.rut_sii, llave, op, id_, info)
             hechos.append(llave)
         except ErrorLaudus as e:
             quedan.append({"llave": llave, "motivo": "mes bloqueado" if e.mes_bloqueado else str(e)})
@@ -302,6 +342,20 @@ def revertir(cliente: Cliente, periodo: str, almacen: AlmacenLocal, laudus_usuar
     }
     almacen.guardar_corrida(registro)
     return registro
+
+
+def _quitar(laudus, almacen, rut_sii: str, llave: str, op: str, id_, info: dict | None = None) -> None:
+    """Compras: se borran. Ventas: Laudus solo permite anularlas; se recuerda el id
+    para reactivarla si el mes se vuelve a cargar (el folio no se puede repetir)."""
+    if op == COMPRA:
+        laudus.borrar_compra(id_)
+    else:
+        laudus.anular_venta(id_)
+        almacen.registrar_cargado(rut_sii, f"ANULADO|{llave}", {**(info or {}), "laudus_id": id_, "operacion": op})
+    almacen.quitar_cargado(rut_sii, llave)
+
+
+POR_COMPLETAR = "POR COMPLETAR"
 
 
 def _rut_norm(valor) -> str:

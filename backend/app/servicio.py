@@ -214,7 +214,8 @@ def previsualizar(ids: list[str], periodo: str) -> dict:
         c = repo().get("clientes", id_)
         if not c:
             continue
-        ya = [f for f in almacen.cargados(id_).values() if f.get("periodo") == periodo_sii(periodo)]
+        ya = [f for k, f in almacen.cargados(id_).items()
+              if f.get("periodo") == periodo_sii(periodo) and not k.startswith("ANULADO|")]
         usado = almacen.llamadas_mes(c["laudusVatId"])
         issues = []
         if not c.get("active"):
@@ -315,7 +316,8 @@ def ejecutar_carga(id_: str) -> dict:
         _guardar_carga(carga)
         if carga["action"] == "revertir":
             res = revertir(cliente, p_sii, almacen, usuario_l, clave_l, corrida_id=carga.get("revertRunId"))
-            restantes = [f for f in almacen.cargados(cliente.rut_sii).values() if f.get("periodo") == p_sii]
+            restantes = [f for k, f in almacen.cargados(cliente.rut_sii).items()
+                         if f.get("periodo") == p_sii and not k.startswith("ANULADO|")]
             cl.update(status="completed" if not res["no_revertidos"] else "partial",
                       loaded=len(restantes), reverted=len(res["revertidos"]), notReverted=res["no_revertidos"])
             reg = _registro(c["id"], carga["period"]) | {"status": "pending" if not restantes else "review",

@@ -43,7 +43,13 @@ class Documento:
 
     @property
     def llave(self) -> str:
-        """Llave anti-duplicado: operación + tipo + folio + RUT de la contraparte."""
+        """Llave anti-duplicado.
+
+        Compras: tipo + folio + RUT del proveedor (dos proveedores pueden usar el mismo folio).
+        Ventas: tipo + folio (el folio lo emite la propia empresa y Laudus no permite repetirlo).
+        """
+        if self.operacion == "VENTA":
+            return f"VENTA|{self.tipo_doc}|{self.folio}"
         return f"{self.operacion}|{self.tipo_doc}|{self.folio}|{self.rut_contraparte}"
 
     @property

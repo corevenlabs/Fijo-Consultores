@@ -102,7 +102,7 @@ class SesionLaudus:
                 "options": {"offset": offset, "limit": pagina},
             }
             resp = self.llamar("POST", ruta, cuerpo)
-            lote = resp if isinstance(resp, list) else (resp or {}).get("data", [])
+            lote = resp if isinstance(resp, list) else ((resp or {}).get("data") or [])
             filas.extend(lote)
             if len(lote) < pagina:
                 return filas
@@ -113,7 +113,8 @@ class SesionLaudus:
         return self.listar("/system/docTypes/list", ["docTypeId", "name", "family"])
 
     def proveedores(self) -> list[dict]:
-        return self.listar("/purchases/suppliers/list", ["supplierId", "VATId", "legalName", "accountExpenditure"])
+        return self.listar("/purchases/suppliers/list",
+                           ["supplierId", "VATId", "legalName", "accountExpenditure.accountId"])
 
     def clientes(self) -> list[dict]:
         return self.listar("/sales/customers/list", ["customerId", "VATId", "legalName"])
@@ -130,7 +131,7 @@ class SesionLaudus:
     def ventas_desde(self, desde: str, hasta: str) -> list[dict]:
         return self.listar(
             "/sales/invoices/list",
-            ["salesInvoiceId", "docType.docTypeId", "docNumber", "customer.VATId", "issuedDate"],
+            ["salesInvoiceId", "docType.docTypeId", "docNumber", "customer.VATId", "issuedDate", "nullDoc"],
             [{"field": "issuedDate", "operator": ">=", "value": desde},
              {"field": "issuedDate", "operator": "<=", "value": hasta}],
             orden="salesInvoiceId",
@@ -158,6 +159,15 @@ class SesionLaudus:
     def pagos_compra(self, id_: int):
         return self.llamar("GET", f"/purchases/invoices/{id_}/payments")
 
+    def compras_pagadas(self, desde: str) -> set:
+        """Ids de compras con pagos emitidos desde la fecha. (GET /purchases/invoices/{id}/payments
+        falla en Laudus con 'Unknown view definition'; el listado de pagos sí funciona.)"""
+        filas = self.listar("/purchases/payments/list",
+                            ["paymentId", "purchaseInvoices.purchaseInvoiceId"],
+                            [{"field": "issuedDate", "operator": ">=", "value": desde}], orden="paymentId")
+        return {str(campo(f, "purchaseInvoices.purchaseInvoiceId")) for f in filas
+                if campo(f, "purchaseInvoices.purchaseInvoiceId") is not None}
+
     def cobros_venta(self, id_: int):
         return self.llamar("GET", f"/sales/invoices/{id_}/receipts")
 
@@ -166,6 +176,40 @@ class SesionLaudus:
 
     def borrar_venta(self, id_: int):
         return self.llamar("DELETE", f"/sales/invoices/{id_}")
+
+    # -- ventas: Laudus no deja borrar una factura electrónica de venta, solo anularla
+    def anular_venta(self, id_: str):
+        doc = self.llamar("GET", f"/sales/invoices/{id_}")
+        doc["nullDoc"] = True
+        return self.llamar("PUT", f"/sales/invoices/{id_}", doc)
+
+    def reactivar_venta(self, id_: str, dto: dict):
+        """Reusa una venta anulada (mismo folio) con los datos del RCV."""
+        return self.llamar("PUT", f"/sales/invoices/{id_}", {**dto, "salesInvoiceId": id_, "nullDoc": False})
+
+    SKU_AFECTO, SKU_EXENTO = "RCV-AFECTO", "RCV-EXENTO"
+
+    def preparar_ventas(self, bodega: str | None = None) -> dict:
+        """Bodega y productos genéricos que Laudus exige en cada venta (se crean si faltan)."""
+        if not bodega:
+            bodegas = self.listar("/production/warehouses/list", ["warehouseId", "name"])
+            if not bodegas:
+                raise ErrorLaudus(422, "/production/warehouses/list", "la empresa no tiene bodegas en Laudus")
+            bodega = bodegas[0]["warehouseId"]
+        productos = {}
+        for sku, desc, afecto in ((self.SKU_AFECTO, "Venta según RCV (afecta)", True),
+                                  (self.SKU_EXENTO, "Venta según RCV (exenta)", False)):
+            filas = self.listar("/production/products/list", ["productId", "sku"],
+                                [{"field": "sku", "operator": "=", "value": sku}], orden="productId") or []
+            if filas:
+                productos[sku] = filas[0]["productId"]
+                continue
+            p = self.llamar("POST", "/production/products", {
+                "sku": sku, "description": desc, "unitOfMeasure": "UN", "canBeSold": True, "canBePurchased": False,
+                "allowFreeDescription": True, "allowUserChangePrices": True, "stockable": False,
+                "applyGeneralVATRate": afecto, "VATRate": 19.0 if afecto else 0.0})
+            productos[sku] = p["productId"]
+        return {"bodega": bodega, "afecto": productos[self.SKU_AFECTO], "exento": productos[self.SKU_EXENTO]}
 
 
 def campo(fila: dict, ruta: str):
