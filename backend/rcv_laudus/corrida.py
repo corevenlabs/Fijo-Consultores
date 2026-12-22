@@ -218,13 +218,15 @@ class Corrida:
         return llaves
 
     def _llave_laudus(self, op: str, fila: dict, campo_rut: str) -> str:
+        # Laudus entrega el folio de compras como decimal (45254.0) y los RUT con puntos.
         tipo = self.inverso.get(campo(fila, "docType.docTypeId"), "?:?").split(":")[-1]
-        rut = str(campo(fila, campo_rut) or "").upper().replace(".", "")
-        return f"{op}|{tipo}|{campo(fila, 'docNumber')}|{rut}"
+        return f"{op}|{tipo}|{_folio(campo(fila, 'docNumber'))}|{_rut_norm(campo(fila, campo_rut))}"
 
     def _contrapartes(self) -> tuple[dict[str, int], dict[str, int]]:
-        prov = {str(campo(f, "VATId")).upper().replace(".", ""): campo(f, "supplierId") for f in self.laudus.proveedores()}
-        cli = {str(campo(f, "VATId")).upper().replace(".", ""): campo(f, "customerId") for f in self.laudus.clientes()}
+        prov = {_rut_norm(campo(f, "VATId")): campo(f, "supplierId") for f in self.laudus.proveedores()}
+        cli = {_rut_norm(campo(f, "VATId")): campo(f, "customerId") for f in self.laudus.clientes()}
+        prov.pop("", None)
+        cli.pop("", None)
         return prov, cli
 
     def _crear_proveedores(self, faltan: dict[str, str]) -> dict[str, int]:
@@ -300,3 +302,21 @@ def revertir(cliente: Cliente, periodo: str, almacen: AlmacenLocal, laudus_usuar
     }
     almacen.guardar_corrida(registro)
     return registro
+
+
+def _rut_norm(valor) -> str:
+    """'71.085.800-4' / '710858004' / '071085800-4' -> '71085800-4'."""
+    v = str(valor or "").upper().replace(".", "").replace(" ", "").strip()
+    if not v:
+        return ""
+    if "-" not in v and len(v) > 1:
+        v = f"{v[:-1]}-{v[-1]}"
+    num, _, dv = v.partition("-")
+    return f"{num.lstrip('0') or '0'}-{dv}"
+
+
+def _folio(valor):
+    try:
+        return int(float(valor))
+    except (TypeError, ValueError):
+        return valor

@@ -1,5 +1,13 @@
 {
-  "_nota": "Código SII -> docTypeId de Laudus. Llenar con 'python -m rcv_laudus tipos --cliente RUT'. Se puede separar por operación: 'COMPRA:33'.",
-  "COMPRA:33": null, "COMPRA:34": null, "COMPRA:46": null, "COMPRA:56": null, "COMPRA:61": null,
-  "VENTA:33": null, "VENTA:34": null, "VENTA:56": null, "VENTA:61": null, "VENTA:43": null
+  "_nota": "Código SII -> docTypeId de Laudus. En Laudus el docTypeId es el mismo código del SII (verificado 22-12 con la empresa de prueba: 33 Factura Electrónica, 61 Nota de Crédito Electrónica, 38 Boleta Exenta). Se puede separar por operación: 'COMPRA:33'.",
+  "COMPRA:33": 33,
+  "COMPRA:34": 34,
+  "COMPRA:46": 46,
+  "COMPRA:56": 56,
+  "COMPRA:61": 61,
+  "VENTA:33": 33,
+  "VENTA:34": 34,
+  "VENTA:56": 56,
+  "VENTA:61": 61,
+  "VENTA:43": 43
 }
