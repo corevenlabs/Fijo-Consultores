@@ -135,11 +135,26 @@ def main() -> None:
                 for f in filas[:10]:
                     print("     ", {k: f.get(k) for k in ("rsmnTipoDocInteger", "dcvNombreTipoDoc", "rsmnTotDoc", "rsmnMntTotal") if k in f} or f)
             except ErrorSII as e:
-                print(f"2. Resumen {op}: FALLA {e}")
+                vacio = any(f"código {c} " in f"{e} " for c in SesionSII.CODIGOS_RESUMEN_VACIO)
+                print(f"2. Resumen {op}: " + ("sin movimientos en el mes" if vacio else f"FALLA {e}"))
             try:
                 csv = s.descargar_detalle(op, args.periodo)
-                print(f"3. Detalle {op}: OK, {max(0, len(csv.splitlines()) - 1)} documento(s)")
-                print("   encabezado:", csv.splitlines()[0][:200] if csv else "(vacío)")
+                lineas = csv.splitlines()
+                print(f"3. Detalle {op}: OK, {len(lineas)} línea(s) en total")
+                for i, l in enumerate(lineas[:4]):
+                    # Solo estructura: largo y cantidad de columnas. El texto se muestra
+                    # únicamente si parece encabezado (sin dígitos), para no exponer datos.
+                    cols = l.split(";")
+                    muestra = repr(l[:160]) if not any(ch.isdigit() for ch in l) else "(fila con datos)"
+                    print(f"   línea {i + 1}: {len(l)} caracteres, {len(cols)} columnas {muestra}")
+                destino = RAIZ / "estado" / f"diagnostico_{args.rut}_{args.periodo}_{op}.csv"
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_text(csv, encoding="utf-8")
+                print(f"   guardado en {destino}")
+                docs, errores = leer_rcv(csv, args.periodo, op)
+                print(f"   lector: {len(docs)} documento(s) reconocidos, {len(errores)} con error")
+                for e in errores[:5]:
+                    print("     ⚠", e)
             except ErrorSII as e:
                 print(f"3. Detalle {op}: FALLA {e}")
         return

@@ -158,6 +158,9 @@ class SesionSII:
         }, reintentos=1)
 
     CODIGO_SIN_DATOS = 99  # "no hay documentos o debe ser de forma diferida"
+    # Códigos con que el resumen del SII dice "no hay registros en el mes"
+    # (3 confirmado con una empresa sin compras en 2026-11).
+    CODIGOS_RESUMEN_VACIO = (3, 99)
 
     @staticmethod
     def _tipos_con_documentos(resumen: dict) -> dict[int, int]:
@@ -198,7 +201,7 @@ class SesionSII:
         try:
             tipos = self._tipos_con_documentos(self.resumen(operacion, periodo))
         except ErrorSII as e:
-            if f"código {self.CODIGO_SIN_DATOS}" in str(e):
+            if any(f"código {c} " in f"{e} " for c in self.CODIGOS_RESUMEN_VACIO):
                 return ""  # el resumen tampoco tiene datos: mes sin movimientos
             raise
         if not tipos:
