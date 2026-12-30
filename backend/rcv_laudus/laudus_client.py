@@ -156,6 +156,11 @@ class SesionLaudus:
     def crear_venta(self, dto: dict) -> dict:
         return self.llamar("POST", "/sales/invoices", dto)
 
+    def total_asiento(self, journal_entry_id: int) -> float:
+        """Suma del haber del asiento (lo que Laudus dejó como deuda total del documento)."""
+        e = self.llamar("GET", f"/accounting/journal/entries/{journal_entry_id}") or {}
+        return sum(float(l.get("credit") or 0) for l in e.get("lines") or [])
+
     def pagos_compra(self, id_: int):
         return self.llamar("GET", f"/purchases/invoices/{id_}/payments")
 

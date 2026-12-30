@@ -103,6 +103,10 @@ def _archivos(args) -> dict[str, str] | None:
 
 
 def main() -> None:
+    # La consola de Windows (cp1252) no imprime emojis ni algunos caracteres: se reemplazan.
+    for flujo in (sys.stdout, sys.stderr):
+        if hasattr(flujo, "reconfigure"):
+            flujo.reconfigure(errors="replace")
     p = argparse.ArgumentParser(prog="rcv_laudus")
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("descargar"); d.add_argument("--rut", required=True); d.add_argument("--periodo", required=True)

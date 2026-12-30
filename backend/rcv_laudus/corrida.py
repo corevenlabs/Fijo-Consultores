@@ -133,7 +133,8 @@ class Corrida:
             return "error"
 
         existentes = self._existentes(docs)
-        nuevos = [d for d in docs if d.llave not in existentes]
+        # las notas de crédito al final: Laudus exige que la factura que corrigen ya exista
+        nuevos = sorted((d for d in docs if d.llave not in existentes), key=lambda d: d.tipo_doc in mapper.NOTA_CREDITO)
         for d in docs:
             if d.llave in existentes:
                 self.resultados.append(ResultadoDoc(d.llave, "duplicado", "ya estaba en Laudus"))
@@ -145,7 +146,8 @@ class Corrida:
                       if d.operacion == VENTA and d.rut_contraparte not in clientes}
 
         # cuota: no cargar a medias
-        necesarias = LLAMADAS_FIJAS + len(nuevos) + len(faltan_prov) + (1 if faltan_cli else 0)
+        necesarias = (LLAMADAS_FIJAS + len(nuevos) + len(faltan_prov) + (1 if faltan_cli else 0)
+                      + sum(1 for d in nuevos if mapper.revisar_asiento(d)))
         disponibles = CUOTA_MENSUAL - self.almacen.llamadas_mes(self.cliente.laudus_vatid)
         self.resumen["cuota"] = {"necesarias": necesarias, "disponibles": disponibles}
         if not self.simular and necesarias > disponibles:
@@ -199,7 +201,7 @@ class Corrida:
                     "empresa_laudus": self.cliente.laudus_vatid,
                 })
                 self.creados_en_esta_corrida.append((d.llave, d.operacion, id_))
-                self.resultados.append(ResultadoDoc(d.llave, "cargado", "", id_))
+                self.resultados.append(ResultadoDoc(d.llave, "cargado", self._revisar_asiento(d, resp), id_))
                 if n % 10 == 0:
                     self.al_avanzar("upload", {"pending": len(nuevos) - n, "loaded": n})
             except mapper.SinMapeo as e:
@@ -215,6 +217,11 @@ class Corrida:
                     continue
                 self.resultados.append(ResultadoDoc(d.llave, "rechazado", str(e)))
 
+        observados = [r for r in self.resultados if r.estado == "cargado" and r.mensaje]
+        if observados:
+            self.alerta("impuestos", f"{len(observados)} compras quedaron en Laudus con un total distinto al del RCV "
+                                     "(otros impuestos o petróleo): revisar su asiento")
+            estado = "con_observaciones"
         rechazados = [r for r in self.resultados if r.estado == "rechazado"]
         if rechazados:
             self.alerta("rechazados", f"{len(rechazados)} documentos no se cargaron")
@@ -223,6 +230,25 @@ class Corrida:
         if not self._cuadrar(docs):
             estado = "con_observaciones"
         return estado
+
+    def _revisar_asiento(self, d: Documento, resp: dict) -> str:
+        """Laudus solo registra los otros impuestos que la empresa tiene configurados y no
+        avisa cuando descarta uno: se compara el asiento con el total del RCV."""
+        if not mapper.revisar_asiento(d):
+            return ""
+        je = campo(resp, "journalEntry.journalEntryId")
+        if not je:
+            return "sin asiento en Laudus: revisar"
+        try:
+            total = self.laudus.total_asiento(je)
+        except ErrorLaudus as e:
+            return f"no se pudo revisar el asiento: {e}"
+        if abs(total - d.monto_total) <= 1:
+            return ""
+        codigos = ", ".join(str(o.codigo_sii) for o in d.otros_impuestos) or "sin código"
+        miles = lambda n: f"{n:,.0f}".replace(",", ".")
+        return (f"el asiento de Laudus suma {miles(total)} y el RCV dice {miles(d.monto_total)}; "
+                f"revisar otros impuestos ({codigos})")
 
     def _existentes(self, docs: list[Documento]) -> set[str]:
         llaves = set(self.almacen.cargados(self.cliente.rut_sii))
@@ -315,7 +341,9 @@ def revertir(cliente: Cliente, periodo: str, almacen: AlmacenLocal, laudus_usuar
     laudus = SesionLaudus(laudus_usuario, laudus_clave, cliente.laudus_vatid, contar=almacen.sumar_llamadas)
     hechos, quedan = [], []
     pagadas: set | None = None
-    for llave, info in almacen.cargados(cliente.rut_sii).items():
+    # las notas de crédito primero: mientras existan, Laudus ve la factura como "con cobros"
+    cargados = sorted(almacen.cargados(cliente.rut_sii).items(), key=lambda kv: not _es_nota_credito(kv[0]))
+    for llave, info in cargados:
         if llave.startswith("ANULADO|"):
             continue
         if info.get("periodo") != periodo or (corrida_id and info.get("corrida") != corrida_id):
@@ -356,6 +384,11 @@ def _quitar(laudus, almacen, rut_sii: str, llave: str, op: str, id_, info: dict 
 
 
 POR_COMPLETAR = "POR COMPLETAR"
+
+
+def _es_nota_credito(llave: str) -> bool:
+    partes = llave.split("|")
+    return len(partes) > 2 and partes[1].isdigit() and int(partes[1]) in mapper.NOTA_CREDITO
 
 
 def _rut_norm(valor) -> str:

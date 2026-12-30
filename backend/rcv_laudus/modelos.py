@@ -82,7 +82,7 @@ class ResultadoDoc:
 
 @dataclass
 class Alerta:
-    tipo: str                 # no_ejecutada | falla_sii | archivo | falla_laudus | diferencias | rechazados | cuota
+    tipo: str                 # no_ejecutada | falla_sii | archivo | falla_laudus | diferencias | rechazados | cuota | impuestos
     cliente: str
     periodo: str
     mensaje: str

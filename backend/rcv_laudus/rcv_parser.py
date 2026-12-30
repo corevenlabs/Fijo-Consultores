@@ -173,6 +173,7 @@ def leer_rcv(texto: str, periodo: str, operacion: str | None = None) -> tuple[li
         return fila[i] if i is not None and i < len(fila) else ""
 
     docs: list[Documento] = []
+    por_llave: dict[tuple, Documento] = {}
     errores: list[str] = []
     for n, fila in enumerate(lector, start=2):
         if not any(c.strip() for c in fila):
@@ -188,6 +189,12 @@ def leer_rcv(texto: str, periodo: str, operacion: str | None = None) -> tuple[li
                         tasa=float(col(fila, "tasa_otro_imp").replace(",", ".") or 0) or None,
                     )
                 )
+            # Un documento con varios "otros impuestos" viene en varias filas: la primera
+            # trae los montos y las siguientes solo otro impuesto (montos en blanco).
+            llave = (col(fila, "tipo_doc").strip(), col(fila, "folio").strip(), _rut(col(fila, "rut")))
+            if not col(fila, "monto_total").strip() and llave in por_llave:
+                por_llave[llave].otros_impuestos.extend(otros)
+                continue
             ref_tipo = col(fila, "tipo_doc_ref").strip()
             ref_folio = col(fila, "folio_ref").strip()
             cod_nr = col(fila, "codigo_iva_no_rec").strip()
@@ -216,6 +223,7 @@ def leer_rcv(texto: str, periodo: str, operacion: str | None = None) -> tuple[li
                     fila=n,
                 )
             )
+            por_llave[llave] = docs[-1]
         except (ValueError, IndexError) as e:
             errores.append(f"fila {n}: {e}")
     return docs, errores

@@ -12,6 +12,7 @@ const ALERTS = {
   diferencias: 'Cuadratura',
   rechazados: 'Rechazados',
   cuota: 'Cuota',
+  impuestos: 'Impuestos',
   no_ejecutada: 'Corrida',
 };
 

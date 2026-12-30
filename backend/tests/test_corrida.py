@@ -20,14 +20,14 @@ COMPRAS = (
     "Codigo Otro Impuesto;Valor Otro Impuesto;Tasa Otro Impuesto\n"
     "1;33;Del Giro;76.123.456-7;Copec S.A.;1001;05/11/2025;06/11/2025;;0;100000;19000;0;;125000;0;0;0;0;0;28;6000;\n"
     "2;34;Del Giro;77111222-3;Molino Central;55;10/11/2025;11/11/2025;;50000;0;0;0;;50000;0;0;0;0;0;;;\n"
-    "3;61;Del Giro;76123456-7;Copec S.A.;77;20/11/2025;21/11/2025;;0;10000;1900;0;;11900;0;0;0;0;0;;;\n"
+    "3;56;Del Giro;76123456-7;Copec S.A.;77;20/11/2025;21/11/2025;;0;10000;1900;0;;11900;0;0;0;0;0;;;\n"
 )
 VENTAS = (
     "Nro;Tipo Doc;Tipo Venta;Rut cliente;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse Recibo;"
     "Fecha Reclamo;Monto Exento;Monto Neto;Monto IVA;Monto total;IVA Retenido Total\n"
     "1;33;Del Giro;78999888-K;Cliente Uno SpA;500;15/11/2025;15/11/2025;;;0;200000;38000;238000;0\n"
 )
-TIPOS = {"COMPRA:33": 1, "COMPRA:34": 2, "COMPRA:61": 3, "VENTA:33": 11}
+TIPOS = {"COMPRA:33": 1, "COMPRA:34": 2, "COMPRA:56": 3, "COMPRA:61": 4, "VENTA:33": 11, "VENTA:61": 12}
 
 
 class LaudusFalso:
@@ -40,6 +40,8 @@ class LaudusFalso:
         self.prov, self.cli = {"76123456-7": 900}, {}
         self.bloquear_desde = None  # nro de documento a partir del cual el mes está bloqueado
         self.sig = 1000
+        self.asientos = {}
+        self.descarta = set()  # códigos de otros impuestos que la empresa no tiene configurados
 
     def _c(self):
         self.llamadas += 1
@@ -78,7 +80,13 @@ class LaudusFalso:
         self._c()
         if self.bloquear_desde is not None and len(self.compras) + len(self.ventas) >= self.bloquear_desde:
             raise ErrorLaudus(400, "/x", "El período está bloqueado")
-        self.sig += 1; tabla[self.sig] = dto; return {campo: self.sig}
+        self.sig += 1; tabla[self.sig] = dto
+        tot = dto.get("totals") or {}
+        self.asientos[self.sig] = tot.get("total", 0) - sum(
+            x["amount"] for x in tot.get("taxes", []) if x["SIICode"] in self.descarta)
+        return {campo: self.sig, "journalEntry": {"journalEntryId": self.sig}}
+
+    def total_asiento(self, je): self._c(); return self.asientos[je]
 
     def crear_compra(self, dto): return self._crear(self.compras, dto, "purchaseInvoiceId")
     def crear_venta(self, dto): return self._crear(self.ventas, dto, "salesInvoiceId")
@@ -86,7 +94,12 @@ class LaudusFalso:
     def borrar_venta(self, i): raise AssertionError("Laudus no permite borrar ventas: se anulan")
     def pagos_compra(self, i): self._c(); return []
     def compras_pagadas(self, desde): self._c(); return getattr(self, "pagadas", set())
-    def cobros_venta(self, i): self._c(); return []
+    def cobros_venta(self, i):
+        # mientras una nota de crédito vigente apunte a la factura, Laudus la ve "con cobros"
+        self._c()
+        folio = self.ventas[i]["docNumber"]
+        return [v for v in self.ventas.values() if not v.get("nullDoc")
+                and any(r["document"] == str(folio) for r in v.get("references", []))]
     def conciliacion(self, op, a, m): self._c(); return []
 
 
@@ -165,6 +178,52 @@ class Pruebas(unittest.TestCase):
         rev = mod.revertir(self.cli, "202511", self.alm, "u", "p")
         self.assertIn(pagada, self.falso.compras)
         self.assertEqual([q["motivo"] for q in rev["no_revertidos"]], ["tiene pagos o cobros aplicados"])
+
+    def test_documento_en_varias_filas(self):
+        # Una compra con dos otros impuestos viene en dos filas; la segunda solo trae el impuesto.
+        texto = COMPRAS.splitlines()[0] + "\n" + (
+            "1;33;Del Giro;76123456-7;Copec S.A.;10;05/11/2025;;;0;88422;16800;;;114700;;;;;0;27;5887;10\n"
+            ";33;Del Giro;76123456-7;Copec S.A.;10;05/11/2025;;;;;;;;;;;;;;271;3591;18\n")
+        docs, err = leer_rcv(texto, "202511")
+        self.assertEqual((err, len(docs)), ([], 1))
+        self.assertEqual([(o.codigo_sii, o.monto) for o in docs[0].otros_impuestos], [(27, 5887), (271, 3591)])
+
+    def test_impuesto_no_registrado_en_laudus_alerta(self):
+        self.falso.descarta = {"28"}
+        r = self.correr()
+        self.assertEqual(r["estado"], "con_observaciones")
+        self.assertIn("impuestos", [a["tipo"] for a in r["alertas"]])
+        obs = [d for d in r["documentos"] if d["mensaje"]]
+        self.assertEqual(len(obs), 1)
+        self.assertIn("revisar otros impuestos (28)", obs[0]["mensaje"])
+
+    def test_nota_credito_compra_queda_para_carga_manual(self):
+        compras = COMPRAS + "4;61;Del Giro;76123456-7;Copec S.A.;78;21/11/2025;;;0;1000;190;0;;1190;0;0;0;0;0;;;\n"
+        c = mod.Corrida(self.cli, "202511", self.alm, "u", "p", TIPOS)
+        r = c.ejecutar(archivos={"COMPRA": compras, "VENTA": VENTAS})
+        nc = next(d for d in r["documentos"] if d["llave"].startswith("COMPRA|61|"))
+        self.assertEqual(nc["estado"], "rechazado")
+        self.assertIn("a mano", nc["mensaje"])
+        self.assertEqual(len(self.falso.compras), 3)
+
+    def test_nota_credito_venta(self):
+        # La NC viene antes que su factura en el CSV: se carga después y en negativo, con referencia.
+        ventas = VENTAS.replace("IVA Retenido Total\n", "IVA Retenido Total;Tipo Docto. Referencia;Folio Docto. Referencia\n")
+        lineas = ventas.splitlines()
+        ventas = "\n".join([lineas[0], "2;61;Del Giro;78999888-K;Cliente Uno SpA;501;16/11/2025;;;;0;10000;1900;11900;0;33;500",
+                            lineas[1] + ";;"]) + "\n"
+        c = mod.Corrida(self.cli, "202511", self.alm, "u", "p", TIPOS)
+        r = c.ejecutar(archivos={"COMPRA": COMPRAS, "VENTA": ventas})
+        self.assertEqual(r["estado"], "ok", r["alertas"])
+        orden = [v["docType"]["docTypeId"] for v in self.falso.ventas.values()]
+        self.assertEqual(orden, [11, 12])
+        nc = list(self.falso.ventas.values())[1]
+        self.assertEqual((nc["items"][0]["quantity"], nc["items"][0]["VAT"], nc["referenceType"]), (-1, -1900, "3"))
+        self.assertEqual(nc["references"][0]["document"], "500")
+        # Al revertir, la NC va primero; si no, la factura quedaría "con cobros".
+        rev = mod.revertir(self.cli, "202511", self.alm, "u", "p")
+        self.assertEqual(rev["no_revertidos"], [])
+        self.assertTrue(all(v["nullDoc"] for v in self.falso.ventas.values()))
 
     def test_cuota_insuficiente(self):
         self.alm.sumar_llamadas("99999999-9", 1995)

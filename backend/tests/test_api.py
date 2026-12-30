@@ -20,7 +20,8 @@ from test_corrida import COMPRAS, VENTAS, LaudusFalso  # noqa: E402
 FALSO = LaudusFalso()
 motor.SesionLaudus = lambda *a, **k: FALSO
 main.lanzar = servicio.ejecutar_carga                      # síncrono en las pruebas
-servicio._tipos = lambda: {"COMPRA:33": 1, "COMPRA:34": 2, "COMPRA:61": 3, "VENTA:33": 11}
+from test_corrida import TIPOS  # noqa: E402
+servicio._tipos = lambda: TIPOS
 
 
 class API(unittest.TestCase):
