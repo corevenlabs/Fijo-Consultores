@@ -112,13 +112,22 @@ export function DashboardProvider({ children, pollMs = POLL_MS }) {
     }
   };
 
-  const loadClients = ids => {
+  const describeSimulation = load => {
+    if (load.status === 'failed') return describe(load);
+    const toLoad = load.clients.reduce((sum, c) => sum + (c.toLoad || 0), 0);
+    const problems = load.clients.flatMap(c => (c.alerts || []).map(a => `${c.name}: ${a.mensaje}`));
+    if (problems.length) return `Simulación con problemas. ${problems.slice(0, 2).join(' · ')}${problems.length > 2 ? '…' : ''} Revisa el detalle del cliente.`;
+    return `Simulación terminada: ${toLoad} documento(s) se cargarían. No se escribió nada en Laudus.`;
+  };
+
+  const loadClients = (ids, simulate = false) => {
     const candidates = clients.filter(c => ids.includes(c.id) && c.active && c.siiConfigured);
     if (!candidates.length) {
       setNotice('No hay clientes aptos. Revisa que estén activos y tengan su clave del SII.');
       return Promise.resolve();
     }
-    return run(() => api.loads.create({ clientIds: candidates.map(c => c.id), period: periodRef.current }, newKey()), candidates[0].name);
+    const body = { clientIds: candidates.map(c => c.id), period: periodRef.current, ...(simulate ? { simulate: true } : {}) };
+    return run(() => api.loads.create(body, newKey()), candidates[0].name, simulate ? describeSimulation : undefined);
   };
 
   const revertClient = id => {
@@ -126,7 +135,7 @@ export function DashboardProvider({ children, pollMs = POLL_MS }) {
     return run(() => api.loads.revert({ clientId: id, period: periodRef.current }, newKey()), client?.name, load => {
       const c = load.clients[0] || {};
       const not = (c.notReverted || []).length;
-      return `Reversa terminada: ${c.reverted || 0} documento(s) eliminados${not ? `, ${not} no se pudieron (con pagos o mes bloqueado)` : ''}.`;
+      return `Reversa terminada: ${c.reverted || 0} documento(s) quitados de Laudus${not ? `, ${not} no se pudieron (con pagos o mes bloqueado)` : ''}.`;
     });
   };
 
@@ -138,13 +147,18 @@ export function DashboardProvider({ children, pollMs = POLL_MS }) {
   const addClient = async form => {
     const created = await api.clients.create(form);
     await refresh();
-    setNotice(`Cliente ${created.name} agregado.`);
+    const warnings = created.warnings || [];
+    setNotice(`Cliente ${created.name} agregado${warnings.length ? `. Ojo: ${warnings.join(' ')}` : '. La clave del SII y el acceso a Laudus se comprobaron.'}`);
     return created;
   };
 
   const updateClient = async (id, changes) => {
     const updated = await api.clients.update(id, changes);
     await refresh();
+    if (changes.siiPassword) {
+      const warnings = updated.warnings || [];
+      setNotice(warnings.length ? `Clave guardada. Ojo: ${warnings.join(' ')}` : 'Clave del SII comprobada y guardada.');
+    }
     return updated;
   };
 

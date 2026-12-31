@@ -17,6 +17,7 @@ export default function LoadModal({ ids, onClose }) {
     <div className="callout"><Icon name="shield" /><p>Lo ya cargado no se duplica. Antes de cargar se revisa la cuota de Laudus: si un cliente no alcanza, no se carga a medias y se avisa.</p></div>
     {nearQuota.length > 0 && <p className="error-text">{nearQuota.map(c => c.name).join(', ')}: cuota de Laudus casi agotada este mes.</p>}
     <div className="load-total"><span>{selected.length} cliente(s) seleccionados</span></div>
-    <div className="modal-actions"><button className="button secondary" onClick={onClose}>Cancelar</button><button className="button primary" disabled={!selected.length || !!job} onClick={() => { loadClients(selected.map(c => c.id)); onClose(); }}>Confirmar carga<Icon name="arrow" size={17} /></button></div>
+    <p className="muted small">Simular hace todo el proceso pero no escribe en Laudus: sirve para ver qué se cargaría.</p>
+    <div className="modal-actions"><button className="button secondary" onClick={onClose}>Cancelar</button><button className="button secondary" disabled={!selected.length || !!job} onClick={() => { loadClients(selected.map(c => c.id), true); onClose(); }}>Simular</button><button className="button primary" disabled={!selected.length || !!job} onClick={() => { loadClients(selected.map(c => c.id)); onClose(); }}>Confirmar carga<Icon name="arrow" size={17} /></button></div>
   </Modal>;
 }

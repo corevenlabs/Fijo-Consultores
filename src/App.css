@@ -1511,6 +1511,7 @@ td input {
   display: flex;
   justify-content: flex-end;
   gap: 9px;
+  flex-wrap: wrap;
   margin-top: 22px;
 }
 
@@ -2600,4 +2601,11 @@ td input {
   .user-profile-trigger {
     gap: 5px;
   }
+}
+
+.issue-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.45;
 }

@@ -22,6 +22,7 @@ motor.SesionLaudus = lambda *a, **k: FALSO
 main.lanzar = servicio.ejecutar_carga                      # síncrono en las pruebas
 from test_corrida import TIPOS  # noqa: E402
 servicio._tipos = lambda: TIPOS
+servicio.verificar_acceso = lambda *a: []  # sin red en las pruebas
 
 
 class API(unittest.TestCase):

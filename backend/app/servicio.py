@@ -85,6 +85,40 @@ def _laudus_cred() -> tuple[str, str]:
     return d["user"], d["password"]
 
 
+def verificar_acceso(rut: str, clave_sii: str | None, laudus_vatid: str | None) -> list[str]:
+    """Prueba la clave del SII y el acceso de la cuenta de Laudus a la empresa antes de guardar.
+
+    Un rechazo claro (clave mala, sin acceso) corta con 422. Si el SII o Laudus no responden
+    se guarda igual y se devuelve un aviso, para no bloquear a Fijo por una caída ajena.
+    """
+    from rcv_laudus.laudus_client import ErrorLaudus, SesionLaudus
+    from rcv_laudus.sii_client import ClaveInvalida, ErrorSII, SesionSII
+    avisos: list[str] = []
+    if clave_sii:
+        try:
+            SesionSII(rut_guion(rut), reintentos=1).iniciar(clave_sii)
+        except ClaveInvalida:
+            raise error(422, "SII_PASSWORD", "El SII rechazó la clave de este RUT. Revísala antes de volver a "
+                                             "intentar: varios intentos fallidos bloquean la clave en el SII.")
+        except (ErrorSII, OSError) as e:
+            avisos.append(f"No se pudo comprobar la clave en el SII ahora ({e}). Se guardó igual.")
+    if laudus_vatid:
+        if not secretos().get("laudus"):
+            avisos.append("Falta configurar la cuenta de Laudus en Ajustes.")
+        else:
+            usuario_l, clave_l = _laudus_cred()
+            try:
+                SesionLaudus(usuario_l, clave_l, rut_guion(laudus_vatid)).login()
+            except ErrorLaudus as e:
+                if e.estado in (400, 401, 403, 404, 422):
+                    raise error(422, "LAUDUS_ACCESS", f"La cuenta de Laudus ({usuario_l}) no pudo entrar a la empresa "
+                                                      f"{rut_formato(laudus_vatid)}. Revisa el RUT en Laudus o la cuenta en Ajustes.")
+                avisos.append(f"No se pudo comprobar Laudus ahora ({e}). Se guardó igual.")
+            except OSError as e:
+                avisos.append(f"No se pudo comprobar Laudus ahora ({e}). Se guardó igual.")
+    return avisos
+
+
 def bitacora(usuario: str, accion: str, detalle: dict) -> None:
     id_ = f"{ahora():%Y%m%d%H%M%S}-{uuid.uuid4().hex[:6]}"
     repo().put("bitacora", id_, {"id": id_, "fecha": ahora().isoformat(), "usuario": usuario,
@@ -114,6 +148,7 @@ def crear_cliente(datos: dict, usuario: str) -> dict:
     laudus = datos.get("laudusVatId") or rut
     if not rut_valido(laudus):
         raise error(422, "VALIDATION", "Revisa el RUT de la empresa en Laudus.")
+    avisos = verificar_acceso(rut, datos.get("siiPassword"), laudus)
     c = {"id": id_, "name": name, "rut": rut_formato(rut),
          "initials": "".join(w[0] for w in name.split()[:2]).upper(),
          "color": COLORES[len(repo().list("clientes")) % len(COLORES)], "active": True,
@@ -123,7 +158,7 @@ def crear_cliente(datos: dict, usuario: str) -> dict:
         c["siiConfigured"] = True
     repo().put("clientes", id_, c)
     bitacora(usuario, "cliente_creado", {"cliente": id_})
-    return _cliente_publico(c)
+    return _cliente_publico(c) | {"warnings": avisos}
 
 
 def actualizar_cliente(id_: str, datos: dict, usuario: str) -> dict:
@@ -132,9 +167,10 @@ def actualizar_cliente(id_: str, datos: dict, usuario: str) -> dict:
         raise error(404, "NOT_FOUND", "Cliente no encontrado.")
     if "name" in datos and len((datos["name"] or "").strip()) >= 3:
         c["name"] = datos["name"].strip()
+    if datos.get("laudusVatId") and not rut_valido(datos["laudusVatId"]):
+        raise error(422, "VALIDATION", "Revisa el RUT de la empresa en Laudus.")
+    avisos = verificar_acceso(c["rut"], datos.get("siiPassword"), datos.get("laudusVatId"))
     if datos.get("laudusVatId"):
-        if not rut_valido(datos["laudusVatId"]):
-            raise error(422, "VALIDATION", "Revisa el RUT de la empresa en Laudus.")
         c["laudusVatId"] = rut_guion(datos["laudusVatId"])
     if datos.get("siiPassword"):
         secretos().put(f"sii-{id_}", datos["siiPassword"])
@@ -147,7 +183,7 @@ def actualizar_cliente(id_: str, datos: dict, usuario: str) -> dict:
             c["siiConfigured"] = False
         bitacora(usuario, "cliente_activado" if c["active"] else "cliente_desactivado", {"cliente": id_})
     repo().put("clientes", id_, c)
-    return _cliente_publico(c)
+    return _cliente_publico(c) | {"warnings": avisos}
 
 
 def configurar_laudus(user: str, password: str, usuario: str) -> None:
@@ -345,16 +381,21 @@ def ejecutar_carga(id_: str) -> dict:
         estado = ESTADO_REGISTRO.get(res["estado"], "review")
         en_laudus = sum(1 for d in res["documentos"] if d["estado"] in ("cargado", "duplicado"))
         nuevos = sum(1 for d in res["documentos"] if d["estado"] == "cargado")
+        por_cargar = sum(1 for d in res["documentos"] if d["estado"] == "simulado")
+        # documentos que no entraron o quedaron con observación (p. ej. NC de compra: carga manual)
+        observados = [{"key": d["llave"], "status": d["estado"], "message": d["mensaje"]}
+                      for d in res["documentos"] if d["estado"] == "rechazado" or (d["estado"] == "cargado" and d["mensaje"])]
         dif = res["resumen"].get("cuadratura", {}).get("diferencias", {})
         diferencia = sum(abs((v["rcv"] or {}).get("total", 0) - (v["laudus"] or {}).get("total", 0)) for v in dif.values())
         reg = {"status": estado, "documents": res["resumen"].get("documentos_rcv", 0), "loaded": en_laudus,
                "api": res["llamadas_mes"], "difference": diferencia, "lastRun": res["id"],
                "alerts": res["alertas"], "newSuppliers": res["resumen"].get("proveedores_nuevos", {}),
-               "updatedAt": ahora().isoformat()}
+               "issuesDocs": observados[:100], "issuesCount": len(observados),
+               "toLoad": por_cargar, "updatedAt": ahora().isoformat()}
         if carga["action"] == "simular":
             reg = _registro(c["id"], carga["period"]) | {"simulation": reg}
         repo().put("registros", f"{c['id']}|{carga['period']}", reg)
-        cl.update(status=estado, loaded=nuevos, pending=0, runId=res["id"], alerts=res["alertas"])
+        cl.update(status=estado, loaded=nuevos, pending=0, runId=res["id"], alerts=res["alertas"], toLoad=por_cargar)
         _historial(c, carga, nuevos, MENSAJES.get(estado, estado) if carga["action"] != "simular" else "Simulación", estado)
         alertas_total += [a | {"name": c["name"]} for a in res["alertas"]]
         _guardar_carga(carga)

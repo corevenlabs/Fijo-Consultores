@@ -27,6 +27,9 @@ export default function ClientDetail({ clientId, onClose, onLoad }) {
   const busy = !!job;
   const suppliers = Object.entries(client.newSuppliers || {});
   const alerts = client.alerts || [];
+  const sim = client.simulation;
+  const issues = client.issuesDocs || [];
+  const docLabel = key => { const [op, type, folio] = key.split('|'); return `${op === 'COMPRA' ? 'Compra' : 'Venta'} tipo ${type} folio ${folio}`; };
 
   const savePassword = async e => {
     e.preventDefault();
@@ -46,9 +49,12 @@ export default function ClientDetail({ clientId, onClose, onLoad }) {
     <div className="detail-grid"><div><small>Documentos en el RCV</small><strong>{number(client.documents)}</strong></div><div><small>Documentos en Laudus</small><strong>{number(client.loaded)}</strong></div><div><small>Diferencia por revisar</small><strong>{money(client.difference)}</strong></div><div><small>Llamadas API del mes</small><strong>{number(client.api)} <small>/ 2.000</small></strong></div></div>
     {client.active && !client.siiConfigured && <div className="callout warning"><Icon name="lock" /><p>Falta la clave del SII. Sin ella no se puede descargar su RCV.</p></div>}
     {alerts.map((a, i) => <div className="callout warning" key={i}><Icon name={a.tipo === 'falla_laudus' && /bloque/i.test(a.mensaje) ? 'lock' : 'alert'} /><p><strong>{ALERTS[a.tipo] || a.tipo}:</strong> {a.mensaje}</p></div>)}
+    {sim && (sim.alerts || []).map((a, i) => <div className="callout warning" key={`sim-${i}`}><Icon name="alert" /><p><strong>Simulación · {ALERTS[a.tipo] || a.tipo}:</strong> {a.mensaje}</p></div>)}
+    {sim && !(sim.alerts || []).some(a => ['falla_sii', 'falla_laudus', 'no_ejecutada', 'archivo'].includes(a.tipo)) && <div className="callout"><Icon name="spark" /><p><strong>Última simulación:</strong> {number(sim.documents)} documento(s) en el RCV, {number(sim.toLoad || 0)} se cargarían y {number(sim.loaded)} ya estaban en Laudus.{(sim.issuesCount || 0) > 0 ? ` ${sim.issuesCount} no se podrían cargar automáticamente: ${(sim.issuesDocs || []).slice(0, 3).map(d => `${docLabel(d.key)} (${d.message})`).join('; ')}${sim.issuesCount > 3 ? '…' : ''}` : ''}</p></div>}
+    {issues.length > 0 && <div className="callout warning"><Icon name="alert" /><div><p><strong>{client.issuesCount} documento(s) para revisar o cargar a mano:</strong></p><ul className="issue-list">{issues.slice(0, 8).map(d => <li key={d.key}>{docLabel(d.key)}: {d.message}</li>)}</ul>{client.issuesCount > 8 && <p className="muted small">Y {client.issuesCount - 8} más en el historial.</p>}</div></div>}
     {suppliers.length > 0 && <div className="callout"><Icon name="users" /><p><strong>{suppliers.length} proveedor(es) nuevo(s) sin cuenta contable</strong>: {suppliers.slice(0, 5).map(([rut, name]) => `${name || rut}`).join(', ')}{suppliers.length > 5 ? '…' : ''}. Asígnales la cuenta en Laudus.</p></div>}
 
-    {mode === 'revert' && <div className="callout warning"><Icon name="alert" /><p>Se eliminarán de Laudus <strong>solo los documentos que cargó el sistema</strong> para {periodLabel(period)}. Lo ingresado a mano no se toca. Los documentos con pagos o de un mes bloqueado no se eliminan.</p></div>}
+    {mode === 'revert' && <div className="callout warning"><Icon name="alert" /><p>Se quitarán de Laudus <strong>solo los documentos que cargó el sistema</strong> para {periodLabel(period)}: las compras se eliminan y las ventas se anulan (Laudus no permite borrarlas). Lo ingresado a mano no se toca. Los documentos con pagos o de un mes bloqueado no se eliminan.</p></div>}
     {mode === 'upload' && <div className="upload-fields"><label className="field">RCV de compras (CSV del SII)<input type="file" accept=".csv,text/csv" onChange={e => setFiles({ ...files, purchases: e.target.files[0] })} /></label><label className="field">RCV de ventas (CSV del SII)<input type="file" accept=".csv,text/csv" onChange={e => setFiles({ ...files, sales: e.target.files[0] })} /></label></div>}
     {mode === 'password' && <form onSubmit={savePassword}><label className="field">Nueva clave del SII<input type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} /></label></form>}
     {error && <p className="error-text" role="alert">{error}</p>}
