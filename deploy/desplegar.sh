@@ -8,6 +8,7 @@ set -euo pipefail
 export CLOUDSDK_ACTIVE_CONFIG_NAME="${PERFIL:-fijo}"
 : "${PROYECTO:?Define PROYECTO=<id del proyecto GCP>}"
 REGION="${REGION:-southamerica-west1}"          # Santiago
+REGION_PROG="${REGION_PROG:-southamerica-east1}" # Cloud Scheduler no existe en Santiago; solo llama a la URL del panel
 SERVICIO=fijo-panel
 JOB=fijo-worker
 SA="fijo-backend@${PROYECTO}.iam.gserviceaccount.com"
@@ -28,9 +29,15 @@ gc artifacts repositories describe fijo --location="$REGION" >/dev/null 2>&1 || 
   gc artifacts repositories create fijo --repository-format=docker --location="$REGION"
 gc iam service-accounts describe "$SA" >/dev/null 2>&1 || \
   gc iam service-accounts create fijo-backend --display-name="Fijo backend (panel y corridas)"
+# Una cuenta recién creada tarda unos segundos en estar disponible para asignarle permisos.
+reintentar() { for i in 1 2 3 4 5 6; do "$@" && return 0; echo "  (reintento en 10 s)"; sleep 10; done; return 1; }
 for ROL in roles/datastore.user roles/secretmanager.admin roles/run.developer roles/logging.logWriter; do
-  gc projects add-iam-policy-binding "$PROYECTO" --member="serviceAccount:$SA" --role="$ROL" --condition=None >/dev/null
+  reintentar gc projects add-iam-policy-binding "$PROYECTO" --member="serviceAccount:$SA" --role="$ROL" --condition=None >/dev/null
 done
+# Cloud Build usa la cuenta de cómputo por defecto; en proyectos nuevos ya no trae permisos.
+NUM=$(gc projects describe "$PROYECTO" --format='value(projectNumber)')
+reintentar gc projects add-iam-policy-binding "$PROYECTO" --member="serviceAccount:${NUM}-compute@developer.gserviceaccount.com" \
+  --role=roles/cloudbuild.builds.builder --condition=None >/dev/null
 gc storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectAdmin >/dev/null
 gc iam service-accounts add-iam-policy-binding "$SA" --member="serviceAccount:$SA" --role=roles/iam.serviceAccountUser >/dev/null
 
@@ -58,11 +65,11 @@ URL=$(gc run services describe "$SERVICIO" --region "$REGION" --format='value(st
 
 echo "== Programador (cada hora: día 1, segunda pasada y programaciones)"
 TOKEN=$(gc secrets versions access latest --secret app-tick-token)
-if gc scheduler jobs describe fijo-tick --location "$REGION" >/dev/null 2>&1; then
-  gc scheduler jobs update http fijo-tick --location "$REGION" --schedule "0 * * * *" --time-zone "America/Santiago" \
+if gc scheduler jobs describe fijo-tick --location "$REGION_PROG" >/dev/null 2>&1; then
+  gc scheduler jobs update http fijo-tick --location "$REGION_PROG" --schedule "0 * * * *" --time-zone "America/Santiago" \
     --uri "$URL/api/internal/tick" --http-method POST --update-headers "X-Tick-Token=$TOKEN"
 else
-  gc scheduler jobs create http fijo-tick --location "$REGION" --schedule "0 * * * *" --time-zone "America/Santiago" \
+  gc scheduler jobs create http fijo-tick --location "$REGION_PROG" --schedule "0 * * * *" --time-zone "America/Santiago" \
     --uri "$URL/api/internal/tick" --http-method POST --headers "X-Tick-Token=$TOKEN"
 fi
 
